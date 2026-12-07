@@ -8,9 +8,16 @@ const OUT = path.join(__dirname, '..', 'device', 'td3.amxd');
 const STEPS = 16;
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', "C'"];
 const OCTAVES = ['DN', '-', 'UP'];
+const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+// порядок как в Pattern.SCALE_NAMES
+const SCALES = ['Chromatic', 'Minor', 'Phrygian', 'Harm Min', 'Min Pent', 'Blues', 'Dorian'];
 
 // Раскладка окна девайса (высота у всех девайсов Live 169 px)
-const GRID_X = 94;
+// слева направо: управление, названия рядов, 16 шагов
+const PANEL_X = 4;
+const PANEL_WIDTH = 142;
+const LABEL_X = PANEL_X + PANEL_WIDTH + 4;
+const GRID_X = LABEL_X + 40;
 const COLUMN = 34;
 const ROWS = { bars: 0, note: 59, octaves: 74, accent: 103, slide: 118, tie: 133, gates: 149 };
 const BARS_HEIGHT = 58;
@@ -89,7 +96,9 @@ function buildPatcher() {
       },
       ...extra,
     });
-    parameters[id] = [name, name, 0];
+    // подпись Max берёт и отсюда, поэтому здесь то же короткое имя
+    parameters[id] = [
+      valueof.parameter_longname || name, valueof.parameter_shortname || name, 0];
     return id;
   }
 
@@ -117,6 +126,32 @@ function buildPatcher() {
     return control('live.text', name, rect, ['', ''],
       { parameter_type: 2, parameter_enum: ['off', 'on'], parameter_mmax: 1, parameter_invisible: 2 },
       { mode: 0, text: label, texton: label });
+  }
+
+  // Ручки и списки генератора: хранятся в сете и доступны для mapping.
+  // long - имя в списках automation и mapping Live; имя объекта остаётся своим
+  function dial(name, rect, long, label, percent) {
+    return control('live.dial', name, rect, ['', 'float'], {
+      parameter_longname: long,
+      parameter_shortname: label,
+      parameter_type: 0,
+      parameter_mmax: 100,
+      parameter_unitstyle: 5,
+      parameter_initial_enable: 1,
+      parameter_initial: [percent],
+    });
+  }
+
+  function choice(name, rect, label, items, initial) {
+    return control('live.menu', name, rect, ['', '', 'float'], {
+      parameter_longname: label,
+      parameter_shortname: label,
+      parameter_type: 2,
+      parameter_enum: items,
+      parameter_mmax: items.length - 1,
+      parameter_initial_enable: 1,
+      parameter_initial: [initial],
+    });
   }
 
   // ----- скрипт и таблица шагов -----
@@ -185,8 +220,9 @@ function buildPatcher() {
     connect(prepend, 0, v8, 0);
   }
 
-  const random = button('random', [6, 24, 44, 15], 'RND');
-  const clear = button('clear', [6, 43, 44, 15], 'CLR');
+  // CLR в нижней строке, подальше от RND: он стирает всё.
+  const random = button('random', [PANEL_X, 126, 69, 18], 'RND');
+  const clear = button('clear', [PANEL_X + 94, 150, 48, 16], 'CLR');
   const randomize = message('randomize', 400, 220);
   const clearMessage = message('clear', 480, 220);
   connect(random, 0, randomize, 0);
@@ -194,15 +230,15 @@ function buildPatcher() {
   connect(clear, 0, clearMessage, 0);
   connect(clearMessage, 0, v8, 0);
 
-  comment('LENGTH', [4, 66, 48, 18]);
-  const length = control('live.numbox', 'pattern_length', [10, 84, 36, 15], ['', 'float'],
+  comment('LENGTH', [PANEL_X, 149, 48, 18]);
+  const length = control('live.numbox', 'pattern_length', [PANEL_X + 50, 150, 36, 16], ['', 'float'],
     stored(STEPS, { parameter_type: 1, parameter_mmin: 1, parameter_mmax: STEPS, parameter_unitstyle: 0 }));
   let row = 200;
   toScript(length, 'pattern_length', row);
 
   for (const [field, label] of Object.entries(ROW_LABELS)) {
     const middle = field === 'octaves' ? (OCTAVES_HEIGHT - 16) / 2 : -1;
-    comment(label, [54, ROWS[field] + middle, 38, 16], 2);
+    comment(label, [LABEL_X, ROWS[field] + middle, 38, 16], 2);
   }
 
   // ----- дорожки live.step -----
@@ -253,7 +289,7 @@ function buildPatcher() {
 
   // ----- дорожка PITCH: своя отрисовка в v8ui -----
   // Размеры в patching и presentation должны совпадать, иначе мышь врёт.
-  comment('PITCH', [54, ROWS.bars + 21, 38, 16], 2);
+  comment('PITCH', [LABEL_X, ROWS.bars + 21, 38, 16], 2);
   const barsRect = [GRID_X, ROWS.bars, STEPS * COLUMN, BARS_HEIGHT];
   const pitch = add({
     maxclass: 'v8ui',
@@ -272,17 +308,6 @@ function buildPatcher() {
   const toBars = object('prepend bars', 1100, 100, 1, ['']);
   connect(pitch, 0, toBars, 0);
   connect(toBars, 0, v8, 0);
-
-  // легенда цветов дорожки
-  [
-    ['NOTE', [0.278, 0.839, 1, 1]],
-    ['ACCENT', [1, 0.55, 0.1, 1]],
-    ['SLIDE', [0.3, 0.9, 0.4, 1]],
-    ['TIE', [0.66, 0.5, 1, 1]],
-  ].forEach(([label, color], i) => {
-    const id = comment(label, [2, 104 + i * 15, 50, 15]);
-    boxes.find((b) => b.box.id === id).box.textcolor = color;
-  });
 
   // как дорожка октав в Mono Sequencer: знаковая, от средней линии
   const octaves = lane('octaves', ROWS.octaves, OCTAVES_HEIGHT, [-1, 1], 2300, {
@@ -315,6 +340,23 @@ function buildPatcher() {
     connect(playhead, 0, id, 0);
     connect(unmark, 0, id, 0);
   }
+
+  // ----- панель генератора -----
+  toScript(choice('gen_root', [PANEL_X, 2, 40, 15], 'Root', ROOTS, 0), 'gen_root', 2000);
+  toScript(choice('gen_scale', [PANEL_X + 44, 2, 98, 15], 'Scale', SCALES, SCALES.indexOf('Min Pent')),
+    'gen_scale', 2024);
+  [
+    ['gen_density', 'Density', 'DENS', 70], ['gen_accent', 'Accent', 'ACCENT', 25],
+    ['gen_slide', 'Slide', 'SLIDE', 20], ['gen_octave', 'Octave', 'OCTAVE', 20],
+    ['gen_tie', 'Tie', 'TIE', 10], ['mut_amount', 'Mut Amt', 'MUTATE', 20],
+  ].forEach(([name, long, label, percent], i) => {
+    const rect = [PANEL_X + (i % 3) * 48, 22 + Math.floor(i / 3) * 50, 46, 48];
+    toScript(dial(name, rect, long, label, percent), name, 2048 + i * 24);
+  });
+  const mutate = button('mutate', [PANEL_X + 73, 126, 69, 18], 'MUTATE');
+  const mutateMessage = message('mutate', 560, 220);
+  connect(mutate, 0, mutateMessage, 0);
+  connect(mutateMessage, 0, v8, 0);
 
   for (let step = 1; step <= STEPS; step++) {
     const x = GRID_X + (step - 1) * COLUMN;

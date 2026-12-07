@@ -28,6 +28,18 @@ var Device = (function () {
   var FIELDS = ['note', 'oct', 'accent', 'slide', 'tie', 'rest'];
   var pattern = Pattern.create();
   var config = {};
+  // настройки генератора: значения ручек и списков; веса - через config
+  var generator = {
+    root: 0, scale: 'minorPentatonic', density: 0.7, accentProb: 0.25,
+    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
+  };
+  var mutateAmount = 0.2;
+  var DIALS = {
+    gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
+    gen_octave: 'octaveProb', gen_tie: 'tieProb'
+  };
+  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
+  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
   var quiet = false; // во время sync таблица выдаётся один раз в конце
   var dimmed = [];   // на каких шагах кнопка ACC сейчас затемнена
 
@@ -132,9 +144,45 @@ var Device = (function () {
     showAccents(); // только после записи значений в кнопки
   }
 
+  // Ручки в процентах 0..100, списки присылают номер пункта.
+  function applyGenerator(name, value) {
+    if (name === 'gen_root') {
+      if (!(value >= 0 && value <= 11 && Math.floor(value) === value)) {
+        throw new Error('root must be 0..11, got ' + value);
+      }
+      generator.root = value;
+      return;
+    }
+    if (name === 'gen_scale') {
+      if (!Pattern.SCALE_NAMES[value]) throw new Error('unknown scale index: ' + value);
+      generator.scale = Pattern.SCALE_NAMES[value];
+      return;
+    }
+    if (typeof value !== 'number' || !(value >= 0 && value <= 100)) {
+      throw new Error(name + ' must be 0..100, got ' + value);
+    }
+    if (name === 'mut_amount') mutateAmount = value / 100;
+    else generator[DIALS[name]] = value / 100;
+  }
+
+  // настройки генератора плюс то, что пришло в самой команде
+  function generatorOptions(args, extra) {
+    var options = pairs(args);
+    if (options.random !== undefined) throw new Error('unknown option: random');
+    var out = {};
+    [generator, extra || {}, options].forEach(function (source) {
+      Object.keys(source).forEach(function (key) { out[key] = source[key]; });
+    });
+    return out;
+  }
+
   // Значение из интерфейса пишется как есть. Все поля независимы, поэтому
   // порядок, в котором Live восстанавливает их из сета, не важен.
   function applyControl(name, value) {
+    if (GENERATOR_CONTROLS.indexOf(name) !== -1) {
+      applyGenerator(name, value);
+      return;
+    }
     if (name === 'pattern_length') {
       pattern = Pattern.setLength(pattern, value);
       return;
@@ -270,7 +318,7 @@ var Device = (function () {
     // иначе пустой паттерн затёр бы сохранённый. Можно вызывать повторно.
     // Не bang: он переключает кнопки live.text.
     sync: function () {
-      var names = ['pattern_length'];
+      var names = ['pattern_length'].concat(GENERATOR_CONTROLS);
       for (var i = 1; i <= Pattern.MAX_STEPS; i++) {
         FIELDS.forEach(function (field) { names.push(field + '_' + i); });
       }
@@ -315,9 +363,13 @@ var Device = (function () {
     },
     randomize: function (args) {
       run('randomize', function () {
-        var options = pairs(args);
-        if (options.random !== undefined) throw new Error('unknown randomize option: random');
-        pattern = Pattern.randomize(pattern, options);
+        pattern = Pattern.randomize(pattern, generatorOptions(args));
+      }, true);
+    },
+    mutate: function (args) {
+      run('mutate', function () {
+        pattern = Pattern.mutate(pattern,
+          generatorOptions(args, { amount: mutateAmount }));
       }, true);
     },
     configure: function (args) {
@@ -328,10 +380,17 @@ var Device = (function () {
           throw new Error('stepLength is fixed by the patch clock');
         }
         var next = {};
+        var weights = {};
         Object.keys(config).forEach(function (key) { next[key] = config[key]; });
-        Object.keys(changes).forEach(function (key) { next[key] = changes[key]; });
-        Midi.toMidiEvents(pattern, next); // проверка до сохранения
+        Object.keys(changes).forEach(function (key) {
+          if (WEIGHTS.indexOf(key) !== -1) weights[key] = changes[key];
+          else next[key] = changes[key];
+        });
+        // проверка всего до сохранения
+        Midi.toMidiEvents(pattern, next);
+        Pattern.randomize(pattern, weights);
         config = next;
+        Object.keys(weights).forEach(function (key) { generator[key] = weights[key]; });
       });
     }
   };
@@ -376,6 +435,10 @@ function clear() {
 
 function randomize() {
   Device.randomize(Array.prototype.slice.call(arguments));
+}
+
+function mutate() {
+  Device.mutate(Array.prototype.slice.call(arguments));
 }
 
 function config() {

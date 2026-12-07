@@ -13,13 +13,14 @@ const boxes = new Map(patcher.boxes.map(({ box }) => [box.id, box]));
 const lines = patcher.lines.map((l) => l.patchline);
 const controls = [...boxes.values()].filter((b) => b.parameter_enable === 1);
 const stored = controls.filter((b) => b.saved_attribute_attributes.valueof.parameter_invisible === 1);
+const generatorControls = controls.filter((b) => /^(gen_|mut_)/.test(b.varname));
 const targets = (id, outlet = 0) => lines
   .filter((l) => l.source[0] === id && l.source[1] === outlet)
   .map((l) => ({ box: boxes.get(l.destination[0]), inlet: l.destination[1] }));
 
 // saved - значения из "Live-сета"; без них берутся начальные значения параметров.
 function openDevice(saved) {
-  const values = new Map(stored.map((b) => [
+  const values = new Map([...stored, ...generatorControls].map((b) => [
     b.varname,
     saved ? saved.get(b.varname) : b.saved_attribute_attributes.valueof.parameter_initial[0],
   ]));
@@ -113,6 +114,7 @@ test('names are unique, 97 stored controls, UI fits the device view', () => {
   const names = controls.map((b) => b.varname);
   assert.strictEqual(new Set(names).size, names.length);
   assert.strictEqual(stored.length, 16 * 6 + 1);
+  assert.strictEqual(generatorControls.length, 8);
   assert.strictEqual(Object.keys(patcher.parameters).length, controls.length);
   for (const box of boxes.values()) {
     if (!box.presentation) continue;
@@ -154,7 +156,7 @@ test('choosing a note on a rest step keeps the octave shown in the UI', () => {
 
 test('randomize and clear update the controls', () => {
   const d = openDevice();
-  d.max.randomize('restDensity', 0, 'accentDensity', 1);
+  d.max.randomize('density', 1, 'accentProb', 1, 'tieProb', 0);
   for (let i = 1; i <= 16; i++) {
     assert.strictEqual(d.values.get(`rest_${i}`), 0);
     assert.strictEqual(d.values.get(`accent_${i}`), 1);
@@ -293,7 +295,7 @@ test('the octave lane shifts steps down and up', () => {
 test('the octave lane follows randomize, clear and a reloaded set', () => {
   const d = openDevice();
   const expected = (device) => Array.from({ length: 16 }, (_, i) => device.values.get(`oct_${i + 1}`) - 1);
-  d.max.randomize('octUpDensity', 0.5, 'octDownDensity', 0.5);
+  d.max.randomize('octaveProb', 1);
   assert.deepStrictEqual(d.octaves, expected(d));
   const reloaded = openDevice(new Map(d.values));
   reloaded.max.sync();
@@ -382,10 +384,10 @@ test('dimming follows setstep, randomize, clear and a reloaded set', () => {
   d.max.setstep(2, 'tie', 0, 'accent', 0);
   assert.deepStrictEqual([dimmedSteps(d), d.values.get('accent_2')], [[], 0]);
   for (let run = 0; run < 30; run++) {
-    d.max.randomize('tieDensity', 0.6, 'restDensity', 0.1);
+    d.max.randomize('tieProb', 0.6, 'density', 0.9);
     assert.deepStrictEqual(dimmedSteps(d), tiedSteps(d));
   }
-  d.max.randomize('tieDensity', 1, 'restDensity', 0);
+  d.max.randomize('tieProb', 1, 'density', 1);
   const reloaded = openDevice(new Map(d.values));
   reloaded.max.sync();
   assert.deepStrictEqual(dimmedSteps(reloaded), tiedSteps(d));
@@ -393,4 +395,112 @@ test('dimming follows setstep, randomize, clear and a reloaded set', () => {
   d.max.clear();
   assert.deepStrictEqual(dimmedSteps(d), []);
   assert.deepStrictEqual(d.errors, []);
+});
+
+const notes16 = (d) => Array.from({ length: 16 }, (_, i) => d.values.get(`note_${i + 1}`));
+const scaleOf = (root, intervals) => new Set(intervals.flatMap((i) => {
+  const n = (root + i) % 12;
+  return n === 0 ? [0, 12] : [n];
+}));
+
+test('RND uses the current Root, Scale and dials', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_root', 9);   // A
+  d.click('gen_scale', 5);  // Blues
+  d.click('gen_density', 100);
+  d.click('gen_accent', 100);
+  d.click('gen_tie', 0);
+  d.click('gen_slide', 0);
+  d.click('gen_octave', 0);
+  const allowed = scaleOf(9, [0, 3, 5, 6, 7, 10]);
+  for (let run = 0; run < 30; run++) {
+    d.max.randomize();
+    assert.ok(notes16(d).every((n) => allowed.has(n)), String(notes16(d)));
+    for (let i = 1; i <= 16; i++) {
+      assert.deepStrictEqual(
+        ['rest', 'accent', 'tie', 'slide', 'oct'].map((f) => d.values.get(`${f}_${i}`)),
+        [0, 1, 0, 0, 1]);
+    }
+  }
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('generator settings survive a reload of the set', () => {
+  const first = openDevice();
+  first.click('gen_root', 2);
+  first.click('gen_scale', 2); // Phrygian
+  first.click('gen_density', 100);
+  const second = openDevice(new Map(first.values));
+  second.max.sync();
+  second.max.randomize();
+  const allowed = scaleOf(2, [0, 1, 3, 5, 7, 8, 10]);
+  assert.ok(notes16(second).every((n) => allowed.has(n)));
+  assert.ok(Array.from({ length: 16 }, (_, i) => second.values.get(`rest_${i + 1}`)).every((r) => r === 0));
+});
+
+test('MUTATE changes a few steps using the MUTATE dial', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.max.randomize('density', 1, 'tieProb', 0, 'slideProb', 0);
+  const snapshot = () => Array.from({ length: 16 }, (_, i) =>
+    ['note', 'oct', 'accent', 'tie', 'rest'].map((f) => d.values.get(`${f}_${i + 1}`)).join());
+  d.click('mut_amount', 0);
+  const start = snapshot();
+  d.max.mutate();
+  assert.deepStrictEqual(snapshot(), start);
+  d.click('mut_amount', 25);
+  for (let run = 0; run < 50; run++) {
+    const before = snapshot();
+    d.max.mutate();
+    assert.ok(snapshot().filter((s, i) => s !== before[i]).length <= 4);
+  }
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('the scale menu matches the script and defaults to minor pentatonic', () => {
+  const menu = controls.find((b) => b.varname === 'gen_scale').saved_attribute_attributes.valueof;
+  assert.strictEqual(menu.parameter_enum.length, 7);
+  assert.strictEqual(menu.parameter_enum[menu.parameter_initial[0]], 'Min Pent');
+  const d = openDevice();
+  d.max.sync();
+  d.max.randomize('density', 1);
+  const allowed = scaleOf(0, [0, 3, 5, 7, 10]);
+  assert.ok(notes16(d).every((n) => allowed.has(n)));
+});
+
+test('dials are labelled with short names, not internal ones', () => {
+  const labels = [];
+  for (const box of controls) {
+    const { parameter_longname: long, parameter_shortname: short } = box.saved_attribute_attributes.valueof;
+    assert.deepStrictEqual(patcher.parameters[box.id], [long, short, 0]);
+    if (box.maxclass === 'live.dial') labels.push(short);
+  }
+  assert.deepStrictEqual(labels, ['DENS', 'ACCENT', 'SLIDE', 'OCTAVE', 'TIE', 'MUTATE']);
+});
+
+test('RND and MUTATE sit together in the panel, CLR on its own row below', () => {
+  const rect = (name) => controls.find((b) => b.varname === name).presentation_rect;
+  const panelX = rect('gen_root')[0];
+  assert.strictEqual(rect('random')[0], panelX);
+  assert.strictEqual(rect('random')[1], rect('mutate')[1]);
+  assert.ok(rect('random')[0] + rect('random')[2] <= rect('mutate')[0]);
+  assert.ok(rect('clear')[1] >= rect('random')[1] + rect('random')[3]);
+});
+
+test('all controls are left of the pattern and nothing overlaps', () => {
+  const shown = [...boxes.values()].filter((b) => b.presentation);
+  const gridX = shown.find((b) => b.varname === 'pitch').presentation_rect[0];
+  for (const name of ['gen_root', 'gen_scale', 'gen_density', 'mut_amount', 'random', 'mutate', 'clear', 'pattern_length']) {
+    const [x, , w] = controls.find((b) => b.varname === name).presentation_rect;
+    assert.ok(x + w <= gridX, name);
+  }
+  // подписи (live.comment) имеют поля и могут касаться, сами элементы - нет
+  const solid = shown.filter((b) => b.maxclass !== 'live.comment');
+  solid.forEach((a, i) => solid.slice(i + 1).forEach((b) => {
+    const [ax, ay, aw, ah] = a.presentation_rect;
+    const [bx, by, bw, bh] = b.presentation_rect;
+    const overlap = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+    assert.ok(!overlap, `${a.varname} overlaps ${b.varname}`);
+  }));
 });

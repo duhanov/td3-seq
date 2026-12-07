@@ -15,14 +15,33 @@ var Pattern = (function () {
   var MAX_PITCH = 24;  // note 12 + octUp
   var FLAGS = ['octUp', 'octDown', 'accent', 'slide', 'rest', 'tie'];
 
-  var RANDOM_DEFAULTS = {
-    accentDensity: 0.25,
-    slideDensity: 0.2,
-    restDensity: 0.2,
-    tieDensity: 0.1,
-    octUpDensity: 0.15,
-    octDownDensity: 0.15
+  // Ступени ладов в полутонах от тоники.
+  var SCALES = {
+    chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    minor: [0, 2, 3, 5, 7, 8, 10],
+    phrygian: [0, 1, 3, 5, 7, 8, 10],
+    harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
+    minorPentatonic: [0, 3, 5, 7, 10],
+    blues: [0, 3, 5, 6, 7, 10],
+    dorian: [0, 2, 3, 5, 7, 9, 10]
   };
+  var SCALE_NAMES = ['chromatic', 'minor', 'phrygian', 'harmonicMinor',
+    'minorPentatonic', 'blues', 'dorian'];
+
+  var RANDOM_DEFAULTS = {
+    root: 0,              // тоника, 0 = C .. 11 = B
+    scale: 'chromatic',   // chromatic - полный рандом, веса ступеней не действуют
+    density: 0.7,         // доля звучащих шагов
+    accentProb: 0.25,
+    slideProb: 0.2,       // среди шагов, где слайд будет слышен
+    octaveProb: 0.2,      // октава вверх или вниз, поровну
+    tieProb: 0.1,
+    rootWeight: 4,        // веса ступеней: тоника, квинта, малая терция, прочие
+    fifthWeight: 2.5,
+    minorThirdWeight: 2,
+    otherWeight: 0.8
+  };
+  var MUTATE_AMOUNT = 0.2; // какую долю шагов меняет mutate
 
   function isInteger(v) {
     return typeof v === 'number' && isFinite(v) && Math.floor(v) === v;
@@ -233,36 +252,192 @@ var Pattern = (function () {
     return out;
   }
 
-  // Заполняет шаги в пределах длины. Плотность - вероятность на шаг, 0..1.
-  function randomize(pattern, options) {
-    options = options || {};
-    var d = {};
-    Object.keys(RANDOM_DEFAULTS).forEach(function (key) {
-      var v = options[key] !== undefined ? options[key] : RANDOM_DEFAULTS[key];
-      if (typeof v !== 'number' || !(v >= 0 && v <= 1)) {
-        throw new Error(key + ' must be 0..1, got ' + v);
-      }
-      d[key] = v;
-    });
-    checkKeys('randomize', options, Object.keys(RANDOM_DEFAULTS).concat('random'));
-    if (d.octUpDensity + d.octDownDensity > 1) {
-      throw new Error('octUpDensity + octDownDensity must not exceed 1');
+  // Генератор Парка-Миллера: одинаковый seed даёт одинаковый паттерн.
+  // Только обычная арифметика, чтобы работать и в старом объекте js.
+  function seededRandom(seed) {
+    var m = 2147483647;
+    var state = ((seed % (m - 1)) + (m - 1)) % (m - 1) + 1;
+    function next() {
+      state = (state * 48271) % m;
+      return (state - 1) / (m - 1);
     }
-    var random = options.random || Math.random;
+    for (var i = 0; i < 10; i++) next(); // первые числа у близких seed похожи
+    return next;
+  }
+
+  function generatorSettings(options, extra) {
+    checkKeys('randomize', options,
+      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', extra || []));
+    var s = {};
+    Object.keys(RANDOM_DEFAULTS).forEach(function (key) {
+      s[key] = options[key] !== undefined ? options[key] : RANDOM_DEFAULTS[key];
+    });
+    checkInteger('root', s.root, 0, 11);
+    if (!SCALES.hasOwnProperty(s.scale)) {
+      throw new Error('scale must be one of ' + SCALE_NAMES.join(', ') + ', got ' + s.scale);
+    }
+    ['density', 'accentProb', 'slideProb', 'octaveProb', 'tieProb'].forEach(function (key) {
+      if (typeof s[key] !== 'number' || !(s[key] >= 0 && s[key] <= 1)) {
+        throw new Error(key + ' must be 0..1, got ' + s[key]);
+      }
+    });
+    ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'].forEach(function (key) {
+      if (typeof s[key] !== 'number' || !(s[key] > 0) || !isFinite(s[key])) {
+        throw new Error(key + ' must be a number above 0, got ' + s[key]);
+      }
+    });
+    if (options.seed !== undefined) checkAnyInteger('seed', options.seed);
+    s.random = options.seed !== undefined ? seededRandom(options.seed)
+      : (options.random || Math.random);
+    return s;
+  }
+
+  // Нота 0..12 из лада. Сначала по весам выбирается ступень, потом, если это C,
+  // нижняя или верхняя, чтобы две клавиши C не удваивали её вес.
+  function pickNote(s) {
+    var intervals = SCALES[s.scale];
+    var weights = intervals.map(function (interval) {
+      if (s.scale === 'chromatic') return 1;
+      if (interval === 0) return s.rootWeight;
+      if (interval === 7) return s.fifthWeight;
+      if (interval === 3) return s.minorThirdWeight;
+      return s.otherWeight;
+    });
+    var total = weights.reduce(function (a, b) { return a + b; }, 0);
+    var r = s.random() * total;
+    var k = 0;
+    while (k < intervals.length - 1 && r >= weights[k]) {
+      r -= weights[k];
+      k++;
+    }
+    var note = (s.root + intervals[k]) % 12;
+    var high = s.random() < 0.5;
+    return note === 0 && high ? MAX_NOTE : note;
+  }
+
+  // Один новый шаг. previous - шаг перед ним или null; tie копирует его высоту.
+  // Число вызовов random постоянно, поэтому seed воспроизводим.
+  function randomStep(s, previous) {
+    var step = emptyStep();
+    step.note = pickNote(s);
+    var octave = s.random();
+    step.octUp = octave < s.octaveProb / 2;
+    step.octDown = !step.octUp && octave < s.octaveProb;
+    step.accent = s.random() < s.accentProb;
+    step.rest = !(s.random() < s.density);
+    var tie = s.random() < s.tieProb;
+    if (tie && !step.rest && previous && !previous.rest) {
+      step.tie = true;
+      step.accent = false; // на tie акцент не звучит
+      step.note = previous.note;
+      step.octUp = previous.octUp;
+      step.octDown = previous.octDown;
+    }
+    return step;
+  }
+
+  // Связка - шаг с нотой и идущие за ним tie, по кругу. Звучит она на высоте
+  // первого шага, а своя нота у tie-шагов не слышна.
+  function isHeld(step) {
+    return step.tie && !step.rest;
+  }
+
+  function startsNote(step) {
+    return !step.tie && !step.rest;
+  }
+
+  // Первый шаг связки, в которой стоит шаг i, или null, если там тишина.
+  function headOf(pattern, i) {
+    var length = pattern.length;
+    for (var k = 0; k < length; k++) {
+      var step = pattern.steps[(i - k + length) % length];
+      if (!isHeld(step)) return step.rest ? null : step;
+    }
+    return null;
+  }
+
+  // Что идёт после связки, в которой стоит шаг i.
+  function afterChain(pattern, i) {
+    var length = pattern.length;
+    var at = (i + 1) % length;
+    for (var k = 0; k < length && isHeld(pattern.steps[at]); k++) at = (at + 1) % length;
+    return pattern.steps[at];
+  }
+
+  // Слышен ли слайд, стоящий на шаге i (где бы в связке он ни был).
+  function slideAudible(pattern, i) {
+    var head = headOf(pattern, i);
+    var next = afterChain(pattern, i);
+    return head !== null && startsNote(next) && stepPitch(head) !== stepPitch(next);
+  }
+
+  // Ведёт ли связка шага i в ту же высоту: такой слайд склеил бы две ноты.
+  function slidesIntoSamePitch(pattern, i) {
+    var head = headOf(pattern, i);
+    var next = afterChain(pattern, i);
+    return head !== null && startsNote(next) && stepPitch(head) === stepPitch(next);
+  }
+
+  // Куда генератор ставит слайд: только на последний шаг связки и только слышимый.
+  function canSlide(pattern, i) {
+    return !isHeld(pattern.steps[(i + 1) % pattern.length]) && slideAudible(pattern, i);
+  }
+
+  // Заполняет шаги в пределах длины. Параметры - см. RANDOM_DEFAULTS, плюс
+  // seed (повторяемый результат) или random (свой генератор).
+  function randomize(pattern, options) {
+    var s = generatorSettings(options || {});
     var out = copy(pattern);
-    for (var i = 0; i < out.length; i++) {
-      var step = emptyStep();
-      step.note = Math.floor(random() * (MAX_NOTE + 1));
-      var oct = random();
-      step.octUp = oct < d.octUpDensity;
-      step.octDown = !step.octUp && oct < d.octUpDensity + d.octDownDensity;
-      step.accent = random() < d.accentDensity;
-      step.slide = random() < d.slideDensity;
-      step.rest = random() < d.restDensity;
-      // tie имеет смысл только после звучащего шага
-      var tie = random() < d.tieDensity;
-      step.tie = tie && !step.rest && i > 0 && !out.steps[i - 1].rest;
-      out.steps[i] = step;
+    var i;
+    for (i = 0; i < out.length; i++) {
+      out.steps[i] = randomStep(s, i > 0 ? out.steps[i - 1] : null);
+    }
+    // слайды вторым проходом: нужно знать соседнюю ноту
+    for (i = 0; i < out.length; i++) {
+      var wanted = s.random() < s.slideProb;
+      out.steps[i].slide = wanted && canSlide(out, i);
+    }
+    return out;
+  }
+
+  // Меняет только часть шагов (options.amount, по умолчанию 0.2), в том же ладу.
+  // Остальные шаги не трогаются; исключение - слайд, который из-за изменения
+  // перестал быть слышен или повёл в ту же высоту, снимается.
+  function mutate(pattern, options) {
+    options = options || {};
+    var amount = options.amount !== undefined ? options.amount : MUTATE_AMOUNT;
+    if (typeof amount !== 'number' || !(amount >= 0 && amount <= 1)) {
+      throw new Error('amount must be 0..1, got ' + amount);
+    }
+    var s = generatorSettings(options, ['amount']);
+    var out = copy(pattern);
+    var length = out.length;
+    var count = amount > 0 ? Math.max(1, Math.round(amount * length)) : 0;
+    var free = [];
+    var i;
+    for (i = 0; i < length; i++) free.push(i);
+    var chosen = [];
+    for (i = 0; i < count; i++) {
+      chosen.push(free.splice(Math.floor(s.random() * free.length), 1)[0]);
+    }
+    chosen.sort(function (a, b) { return a - b; });
+    chosen.forEach(function (at) {
+      // новый tie повторяет ту высоту, которая реально звучит перед ним
+      var previous = at > 0 ? headOf(out, at - 1) : null;
+      // по кругу можно дойти до самого заменяемого шага: он не источник для tie
+      if (previous === out.steps[at]) previous = null;
+      var step = randomStep(s, previous);
+      // не обрывать связку, идущую дальше, в том числе через конец паттерна
+      if (length > 1 && isHeld(out.steps[(at + 1) % length])) step.rest = false;
+      out.steps[at] = step;
+    });
+    chosen.forEach(function (at) {
+      out.steps[at].slide = s.random() < s.slideProb && canSlide(out, at);
+    });
+    for (i = 0; i < length; i++) {
+      if (chosen.indexOf(i) !== -1 || !out.steps[i].slide || slideAudible(out, i)) continue;
+      // слайды, неслышные и до изменения, оставляем как есть
+      if (slideAudible(pattern, i) || slidesIntoSamePitch(out, i)) out.steps[i].slide = false;
     }
     return out;
   }
@@ -277,7 +452,11 @@ var Pattern = (function () {
     transpose: transpose,
     rotate: rotate,
     nudge: nudge,
-    randomize: randomize
+    randomize: randomize,
+    mutate: mutate,
+    SCALES: SCALES,
+    SCALE_NAMES: SCALE_NAMES,
+    RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();
 
@@ -463,6 +642,18 @@ var Device = (function () {
   var FIELDS = ['note', 'oct', 'accent', 'slide', 'tie', 'rest'];
   var pattern = Pattern.create();
   var config = {};
+  // настройки генератора: значения ручек и списков; веса - через config
+  var generator = {
+    root: 0, scale: 'minorPentatonic', density: 0.7, accentProb: 0.25,
+    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
+  };
+  var mutateAmount = 0.2;
+  var DIALS = {
+    gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
+    gen_octave: 'octaveProb', gen_tie: 'tieProb'
+  };
+  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
+  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
   var quiet = false; // во время sync таблица выдаётся один раз в конце
   var dimmed = [];   // на каких шагах кнопка ACC сейчас затемнена
 
@@ -567,9 +758,45 @@ var Device = (function () {
     showAccents(); // только после записи значений в кнопки
   }
 
+  // Ручки в процентах 0..100, списки присылают номер пункта.
+  function applyGenerator(name, value) {
+    if (name === 'gen_root') {
+      if (!(value >= 0 && value <= 11 && Math.floor(value) === value)) {
+        throw new Error('root must be 0..11, got ' + value);
+      }
+      generator.root = value;
+      return;
+    }
+    if (name === 'gen_scale') {
+      if (!Pattern.SCALE_NAMES[value]) throw new Error('unknown scale index: ' + value);
+      generator.scale = Pattern.SCALE_NAMES[value];
+      return;
+    }
+    if (typeof value !== 'number' || !(value >= 0 && value <= 100)) {
+      throw new Error(name + ' must be 0..100, got ' + value);
+    }
+    if (name === 'mut_amount') mutateAmount = value / 100;
+    else generator[DIALS[name]] = value / 100;
+  }
+
+  // настройки генератора плюс то, что пришло в самой команде
+  function generatorOptions(args, extra) {
+    var options = pairs(args);
+    if (options.random !== undefined) throw new Error('unknown option: random');
+    var out = {};
+    [generator, extra || {}, options].forEach(function (source) {
+      Object.keys(source).forEach(function (key) { out[key] = source[key]; });
+    });
+    return out;
+  }
+
   // Значение из интерфейса пишется как есть. Все поля независимы, поэтому
   // порядок, в котором Live восстанавливает их из сета, не важен.
   function applyControl(name, value) {
+    if (GENERATOR_CONTROLS.indexOf(name) !== -1) {
+      applyGenerator(name, value);
+      return;
+    }
     if (name === 'pattern_length') {
       pattern = Pattern.setLength(pattern, value);
       return;
@@ -705,7 +932,7 @@ var Device = (function () {
     // иначе пустой паттерн затёр бы сохранённый. Можно вызывать повторно.
     // Не bang: он переключает кнопки live.text.
     sync: function () {
-      var names = ['pattern_length'];
+      var names = ['pattern_length'].concat(GENERATOR_CONTROLS);
       for (var i = 1; i <= Pattern.MAX_STEPS; i++) {
         FIELDS.forEach(function (field) { names.push(field + '_' + i); });
       }
@@ -750,9 +977,13 @@ var Device = (function () {
     },
     randomize: function (args) {
       run('randomize', function () {
-        var options = pairs(args);
-        if (options.random !== undefined) throw new Error('unknown randomize option: random');
-        pattern = Pattern.randomize(pattern, options);
+        pattern = Pattern.randomize(pattern, generatorOptions(args));
+      }, true);
+    },
+    mutate: function (args) {
+      run('mutate', function () {
+        pattern = Pattern.mutate(pattern,
+          generatorOptions(args, { amount: mutateAmount }));
       }, true);
     },
     configure: function (args) {
@@ -763,10 +994,17 @@ var Device = (function () {
           throw new Error('stepLength is fixed by the patch clock');
         }
         var next = {};
+        var weights = {};
         Object.keys(config).forEach(function (key) { next[key] = config[key]; });
-        Object.keys(changes).forEach(function (key) { next[key] = changes[key]; });
-        Midi.toMidiEvents(pattern, next); // проверка до сохранения
+        Object.keys(changes).forEach(function (key) {
+          if (WEIGHTS.indexOf(key) !== -1) weights[key] = changes[key];
+          else next[key] = changes[key];
+        });
+        // проверка всего до сохранения
+        Midi.toMidiEvents(pattern, next);
+        Pattern.randomize(pattern, weights);
         config = next;
+        Object.keys(weights).forEach(function (key) { generator[key] = weights[key]; });
       });
     }
   };
@@ -811,6 +1049,10 @@ function clear() {
 
 function randomize() {
   Device.randomize(Array.prototype.slice.call(arguments));
+}
+
+function mutate() {
+  Device.mutate(Array.prototype.slice.call(arguments));
 }
 
 function config() {

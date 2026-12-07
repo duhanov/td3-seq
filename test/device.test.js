@@ -68,8 +68,8 @@ test('clear silences every step', () => {
 
 test('randomize accepts density pairs', () => {
   const { send, errors } = load();
-  const { table } = send('randomize', 'restDensity', 0, 'tieDensity', 0,
-    'accentDensity', 1, 'slideDensity', 0);
+  const { table } = send('randomize', 'density', 1, 'tieProb', 0,
+    'accentProb', 1, 'slideProb', 0);
   assert.ok(table.every(([, note, velocity]) => note >= 24 && velocity === 120));
   send('randomize');
   assert.deepStrictEqual(errors, []);
@@ -92,7 +92,8 @@ test('bad commands report an error, output nothing and keep state', () => {
     ['setstep', 0, 'rest', 0], ['setstep', 17, 'rest', 0], ['setstep', 1.5, 'rest', 0],
     ['setstep', 'x', 'rest', 0], ['setstep', 1], ['setstep', 1, 'note'],
     ['setstep', 1, 'note', 99], ['setstep', 1, 'nope', 1], ['setlength', 0], ['setlength'],
-    ['randomize', 'accentDensity'], ['randomize', 'accentDensity', 5], ['randomize', 'random', 1],
+    ['randomize', 'accentProb'], ['randomize', 'accentProb', 5], ['randomize', 'random', 1],
+    ['mutate', 'amount', 5], ['config', 'rootWeight', 0],
     ['config', 'gate', 5], ['config', 'gate', 0.05], ['config', 'stepLength', 60],
     ['config', 'nope', 1],
   ];
