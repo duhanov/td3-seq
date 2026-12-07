@@ -16,7 +16,7 @@ const ROWS = { bars: 0, note: 59, octaves: 74, accent: 103, slide: 118, tie: 133
 const BARS_HEIGHT = 58;
 const OCTAVES_HEIGHT = 28;
 const GATES_HEIGHT = 20;
-const ROW_LABELS = { note: 'NOTE', octaves: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', gates: 'ON' };
+const ROW_LABELS = { note: 'NOTE', octaves: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', gates: 'PLAY' };
 const TOGGLES = { accent: 'ACC', slide: 'SLD', tie: 'TIE' };
 
 function buildPatcher() {
@@ -251,13 +251,39 @@ function buildPatcher() {
     stepcolor2: [0.24247, 0.760542, 1, 1],
   };
 
+  // ----- дорожка PITCH: своя отрисовка в v8ui -----
+  // Размеры в patching и presentation должны совпадать, иначе мышь врёт.
   comment('PITCH', [54, ROWS.bars + 21, 38, 16], 2);
-  const bars = lane('bars', ROWS.bars, BARS_HEIGHT, [0, NOTES.length], 1100, { // нота + 1
-    ...STEP_COLORS,
-    bgcolor: [0.094118, 0.113725, 0.137255, 0],
-    bgcolor2: [0.094118, 0.113725, 0.137255, 1],
-    hbgcolor: [1, 1, 1, 0.2],
+  const barsRect = [GRID_X, ROWS.bars, STEPS * COLUMN, BARS_HEIGHT];
+  const pitch = add({
+    maxclass: 'v8ui',
+    varname: 'pitch',
+    filename: 'td3pitch.js',
+    textfile: { filename: 'td3pitch.js', flags: 0, embed: 0, autowatch: 1 },
+    border: 0,
+    numinlets: 1,
+    numoutlets: 1,
+    outlettype: [''],
+    parameter_enable: 0,
+    patching_rect: [1100, 20, barsRect[2], barsRect[3]],
+    presentation: 1,
+    presentation_rect: barsRect,
   });
+  const toBars = object('prepend bars', 1100, 100, 1, ['']);
+  connect(pitch, 0, toBars, 0);
+  connect(toBars, 0, v8, 0);
+
+  // легенда цветов дорожки
+  [
+    ['NOTE', [0.278, 0.839, 1, 1]],
+    ['ACCENT', [1, 0.55, 0.1, 1]],
+    ['SLIDE', [0.3, 0.9, 0.4, 1]],
+    ['TIE', [0.66, 0.5, 1, 1]],
+  ].forEach(([label, color], i) => {
+    const id = comment(label, [2, 104 + i * 15, 50, 15]);
+    boxes.find((b) => b.box.id === id).box.textcolor = color;
+  });
+
   // как дорожка октав в Mono Sequencer: знаковая, от средней линии
   const octaves = lane('octaves', ROWS.octaves, OCTAVES_HEIGHT, [-1, 1], 2300, {
     ...STEP_COLORS,
@@ -273,13 +299,19 @@ function buildPatcher() {
     hbgcolor: [1, 1, 1, 0.48],
   });
 
-  // ----- подсветка играющего шага -----
-  // "set n" только отмечает текущий шаг дорожки, "reset" снимает отметку.
+  // ----- позиция секвенсора -----
+  // live.step: "set n" отмечает шаг, "reset" снимает. v8ui: "cursor n", 0 - убрать.
   const playhead = object('prepend set', 120, 340, 1, ['']);
+  const viewCursor = object('prepend cursor', 200, 340, 1, ['']);
   const unmark = message('reset', 80, 540);
+  const uncursor = message('cursor 0', 140, 540);
   connect(expr, 0, playhead, 0);
+  connect(expr, 0, viewCursor, 0);
+  connect(viewCursor, 0, pitch, 0);
   connect(sel, 0, unmark, 0);
-  for (const id of [bars, octaves, gates]) {
+  connect(sel, 0, uncursor, 0);
+  connect(uncursor, 0, pitch, 0);
+  for (const id of [octaves, gates]) {
     connect(playhead, 0, id, 0);
     connect(unmark, 0, id, 0);
   }

@@ -12,12 +12,11 @@
 // "<поле>_<шаг>" и "pattern_length". Они и хранят паттерн в Live-сете:
 //   интерфейс -> скрипт: сообщение "ui <имя> <значение>";
 //   скрипт -> интерфейс: "set" в объект по имени (без вывода из объекта).
-// Столбики высот - live.step с именем "bars" (слой extra1, значение = нота + 1,
-// чтобы у C тоже был виден столбик). Он ничего не хранит: это второй способ
-// редактировать меню note_*. Правка мышью приходит сообщением "bars".
-// Так же устроена дорожка включения шагов "gates" (1 = играет, 0 = пауза):
-// второй способ редактировать скрытые rest_*; правка приходит сообщением "gates".
-// И дорожка октав "octaves" (-1 вниз, 0, 1 вверх) для скрытых меню oct_*.
+// Дорожки интерфейса паттерн не хранят:
+//   "pitch"   - v8ui (ui/td3pitch.js), столбики высот; после каждого изменения
+//               получает "steps ..." с цветами, правку мышью шлёт как "bars ...";
+//   "octaves" - live.step для скрытых меню oct_* (-1 вниз, 0, 1 вверх);
+//   "gates"   - live.step PLAY для скрытых rest_* (1 = играет, 0 = пауза).
 
 inlets = 1;
 outlets = 2;
@@ -52,10 +51,6 @@ var Device = (function () {
     lane.message.apply(lane, args);
   }
 
-  function showBars() {
-    showLane('bars', function (step) { return step.note + 1; });
-  }
-
   function showGates() {
     showLane('gates', function (step) { return step.rest ? 0 : 1; });
   }
@@ -75,12 +70,10 @@ var Device = (function () {
     });
   }
 
+  // values - "нота + 1" всех столбиков после правки мышью
   function applyBars(values) {
-    var raw = laneValues(values);
-    var notes = raw.map(function (v) {
-      return Math.max(0, Math.min(12, Math.round(v) - 1));
-    });
-    notes.forEach(function (note, i) {
+    laneValues(values).forEach(function (v, i) {
+      var note = Math.max(0, Math.min(12, Math.round(v) - 1));
       var step = pattern.steps[i];
       if (note === step.note) return;
       pattern = Pattern.setStep(pattern, i,
@@ -88,9 +81,6 @@ var Device = (function () {
       var menu = control('note_' + (i + 1));
       if (menu) menu.message('set', note);
     });
-    // вернуть на место только то, что вышло за диапазон: не мешать мыши
-    var outside = notes.some(function (note, i) { return raw[i] !== note + 1; });
-    if (outside) showBars();
   }
 
   function applyGates(values) {
@@ -130,7 +120,6 @@ var Device = (function () {
 
   function show() {
     showOctaves();
-    showBars();
     showGates();
     var length = control('pattern_length');
     if (length) length.message('set', pattern.length);
@@ -180,6 +169,54 @@ var Device = (function () {
     return out;
   }
 
+  // Что на самом деле звучит на каждом шаге - из тех же событий, что и MIDI.
+  // owner[i] - с какого шага началась нота, звучащая на шаге i (-1 - тишина).
+  // slides[i] - с шага i нота действительно скользит в следующую.
+  function analyze(events) {
+    var length = pattern.length;
+    var loop = config.loop === undefined || !!config.loop;
+    var owner = [];
+    var slides = [];
+    var heads = {};
+    for (var i = 0; i < Pattern.MAX_STEPS; i++) owner.push(-1);
+    events.forEach(function (e) { heads[e.step] = true; });
+    events.forEach(function (e) {
+      for (var k = 1; k * Midi.DEFAULTS.stepLength < e.duration; k++) {
+        var at = e.step + k;
+        if (at >= length) {
+          if (!loop) break;
+          at %= length;
+        }
+        if (heads[at]) slides[(at + length - 1) % length] = true;
+        else owner[at] = e.step;
+      }
+    });
+    events.forEach(function (e) { owner[e.step] = e.step; });
+    return { owner: owner, slides: slides };
+  }
+
+  // Флаги столбика, см. FLAG в ui/td3pitch.js
+  function showPitch(events) {
+    var view = control('pitch');
+    if (!view) return;
+    var sound = analyze(events);
+    var args = ['steps', pattern.length];
+    pattern.steps.forEach(function (step, i) {
+      var from = sound.owner[i];
+      var silent = from === -1;
+      var held = !silent && from !== i;
+      var locked = held && step.tie; // своей высоты у такого шага не слышно
+      var flags = (!silent && !held && step.accent ? 1 : 0)
+        + (held ? 2 : 0)
+        + (sound.slides[i] ? 4 : 0)
+        + (silent ? 8 : 0)
+        + (locked ? 16 : 0);
+      var shown = held ? pattern.steps[from].note : step.note;
+      args.push(step.note, shown, flags, from);
+    });
+    view.message.apply(view, args);
+  }
+
   function emit() {
     var events = Midi.toMidiEvents(pattern, config);
     var rows = [];
@@ -190,6 +227,7 @@ var Device = (function () {
     });
     outlet(1, pattern.length); // правый outlet первым, как принято в Max
     for (i = 0; i < rows.length; i++) outlet(0, rows[i]);
+    showPitch(events);
   }
 
   // Выполняет команду и выдаёт таблицу. При ошибке состояние не меняется.
@@ -208,7 +246,6 @@ var Device = (function () {
     ui: function (name, value) {
       run('ui', function () {
         applyControl(name, value);
-        if (!quiet && name.indexOf('note_') === 0) showBars();
         if (!quiet && name.indexOf('rest_') === 0) showGates();
         if (!quiet && name.indexOf('oct_') === 0) showOctaves();
         if (!quiet && name.indexOf('tie_') === 0) showAccents();
@@ -244,11 +281,10 @@ var Device = (function () {
       });
       quiet = false;
       run('sync', function () {
-        ['bars', 'octaves', 'gates'].forEach(function (name) {
+        ['octaves', 'gates'].forEach(function (name) {
           var lane = control(name);
           if (lane) lane.message('nstep', Pattern.MAX_STEPS);
         });
-        showBars();
         showOctaves();
         showGates();
         showAccents();

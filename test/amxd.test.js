@@ -4,7 +4,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const vm = require('node:vm');
-const { build } = require('../scripts/build');
+const { build, buildView } = require('../scripts/build');
+const { openView } = require('./view-harness');
 const { buildPatcher, buildAmxd } = require('../scripts/device');
 
 const patcher = buildPatcher();
@@ -45,12 +46,15 @@ function openDevice(saved) {
     }
   }
   // live.step: хранит только то, что ему прислали
-  const lanes = { bars: Array(16).fill(0), gates: Array(16).fill(0), octaves: Array(16).fill(0) };
-  const bars = lanes.bars;
+  const lanes = { gates: Array(16).fill(0), octaves: Array(16).fill(0) };
+  // дорожка PITCH - настоящий скрипт v8ui, её выход идёт в "prepend bars"
+  const view = openView(buildView(), (values) => max.bars(...values));
   const gates = lanes.gates;
   const inactive = new Set();
   context.patcher = {
-    getnamed: (name) => (lanes[name] ? {
+    getnamed: (name) => (name === 'pitch' ? {
+      message: (selector, ...args) => view.send(selector, ...args),
+    } : lanes[name] ? {
       message: (selector, ...args) => {
         if (selector === 'extra1') lanes[name].splice(args[0] - 1, args.length - 1, ...args.slice(1));
         else if (selector !== 'nstep') assert.fail(`unexpected message ${selector} to ${name}`);
@@ -67,11 +71,11 @@ function openDevice(saved) {
   vm.runInContext(build(), max);
 
   return {
-    max, values, table, errors, bars, gates, inactive, octaves: lanes.octaves,
-    // правка мышью: меняется столбик, патч спрашивает все значения и шлёт в скрипт
+    max, values, table, errors, gates, inactive, view, octaves: lanes.octaves,
+    get bars() { return view.notes().map((n) => n + 1); },
+    // правка мышью по столбику: значение = нота + 1
     drag(step, value) {
-      bars[step - 1] = value;
-      max.bars(...bars);
+      view.click(step, value);
     },
     shift(step, value) {
       lanes.octaves[step - 1] = value;
@@ -196,7 +200,7 @@ test('unknown control or bad value is reported', () => {
 test('the message boxes in the patch are accepted by the script', () => {
   const d = openDevice();
   for (const box of boxes.values()) {
-    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset'].includes(box.text)) continue;
+    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset', 'cursor 0'].includes(box.text)) continue;
     const [selector, ...args] = box.text.split(' ');
     d.max[selector](...args.map((a) => (Number.isNaN(Number(a)) ? a : Number(a))));
   }
@@ -206,7 +210,7 @@ test('the message boxes in the patch are accepted by the script', () => {
 const lane = (name) => [...boxes.values()].find((b) => b.maxclass === 'live.step' && b.varname === name);
 
 test('mouse edits of every lane are wired to the script', () => {
-  for (const name of ['bars', 'octaves', 'gates']) {
+  for (const name of ['octaves', 'gates']) {
     const step = lane(name);
     const [route] = targets(step.id, 3);
     assert.strictEqual(route.box.text, 'route changed extra1');
@@ -217,14 +221,22 @@ test('mouse edits of every lane are wired to the script', () => {
   }
 });
 
-test('the clock marks the playing step on every lane and Stop clears it', () => {
+test('the clock marks the position on every lane and Stop clears it', () => {
   const find = (text) => [...boxes.values()].find((b) => b.text === text);
   const expr = [...boxes.values()].find((b) => (b.text || '').startsWith('expr '));
-  assert.ok(targets(expr.id).some((t) => t.box === find('prepend set')));
-  assert.ok(targets(find('sel 0').id).some((t) => t.box === find('reset')));
-  for (const source of [find('prepend set'), find('reset')]) {
-    assert.deepStrictEqual(targets(source.id).map((t) => t.box.varname).sort(), ['bars', 'gates', 'octaves']);
+  const pitch = [...boxes.values()].find((b) => b.varname === 'pitch');
+  for (const text of ['prepend set', 'prepend cursor']) {
+    assert.ok(targets(expr.id).some((t) => t.box === find(text)), text);
   }
+  assert.strictEqual(targets(find('prepend cursor').id)[0].box, pitch);
+  for (const text of ['reset', 'cursor 0']) {
+    assert.ok(targets(find('sel 0').id).some((t) => t.box === find(text)), text);
+  }
+  assert.strictEqual(targets(find('cursor 0').id)[0].box, pitch);
+  for (const source of [find('prepend set'), find('reset')]) {
+    assert.deepStrictEqual(targets(source.id).map((t) => t.box.varname).sort(), ['gates', 'octaves']);
+  }
+  assert.strictEqual(targets(pitch.id)[0].box.text, 'prepend bars');
 });
 
 test('the gate lane turns steps on and off', () => {
@@ -302,13 +314,13 @@ test('dragging a bar changes the note, its menu and the step table', () => {
   assert.deepStrictEqual(d.errors, []);
 });
 
-test('bar values outside 1..13 are clamped and shown back', () => {
+test('the mouse cannot leave the TD-3 range', () => {
   const d = openDevice();
   d.max.sync();
-  d.drag(1, 0);
-  assert.deepStrictEqual([d.bars[0], d.values.get('note_1')], [1, 0]);
-  d.drag(2, 99);
-  assert.deepStrictEqual([d.bars[1], d.values.get('note_2')], [13, 12]);
+  d.view.at(1, -50);
+  assert.strictEqual(d.values.get('note_1'), 12);
+  d.view.at(1, 500);
+  assert.strictEqual(d.values.get('note_1'), 0);
 });
 
 test('bars follow the note menus, randomize, clear and a reloaded set', () => {

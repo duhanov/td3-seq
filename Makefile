@@ -9,7 +9,7 @@ help:
 	@echo "make device - заново сгенерировать device/td3.amxd (правки из Max пропадут)"
 	@echo "make all    - тесты, сборка и девайс"
 	@echo "make live   - собрать скрипт и девайс, открыть Ableton Live и папку device/"
-	@echo "make clean  - удалить device/td3.js"
+	@echo "make clean  - удалить собранные скрипты"
 
 test:
 	npm test
@@ -31,4 +31,4 @@ live: build device/td3.amxd
 	open device
 
 clean:
-	rm -f device/td3.js
+	rm -f device/td3.js device/td3pitch.js
