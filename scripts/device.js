@@ -1,0 +1,317 @@
+// Генерирует device/td3.amxd: Max MIDI Effect с интерфейсом на 16 шагов.
+// Заголовок файла и свойства патча взяты из штатного шаблона Live
+// "Max MIDI Effect.amxd", объекты интерфейса - по образцу девайсов из Live.
+const fs = require('node:fs');
+const path = require('node:path');
+
+const OUT = path.join(__dirname, '..', 'device', 'td3.amxd');
+const STEPS = 16;
+const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', "C'"];
+const OCTAVES = ['DN', '-', 'UP'];
+
+// Раскладка окна девайса (высота у всех девайсов Live 169 px)
+const GRID_X = 94;
+const COLUMN = 34;
+const ROWS = { number: 0, bars: 14, note: 74, oct: 90, accent: 106, slide: 122, tie: 138, rest: 154 };
+const BARS_HEIGHT = 58;
+const ROW_LABELS = { note: 'NOTE', oct: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', rest: 'REST' };
+const TOGGLES = { accent: 'ACC', slide: 'SLD', tie: 'TIE', rest: 'RST' };
+
+function buildPatcher() {
+  const boxes = [];
+  const lines = [];
+  const parameters = {};
+
+  function add(box) {
+    const id = `obj-${boxes.length + 1}`;
+    boxes.push({ box: { id, ...box } });
+    return id;
+  }
+
+  function connect(from, outlet, to, inlet) {
+    lines.push({ patchline: { source: [from, outlet], destination: [to, inlet] } });
+  }
+
+  function object(text, x, y, inlets, outlettype, extra) {
+    const box = {
+      maxclass: 'newobj',
+      text,
+      numinlets: inlets,
+      numoutlets: outlettype.length,
+      patching_rect: [x, y, Math.max(40, text.length * 6.5), 20],
+      ...extra,
+    };
+    if (outlettype.length) box.outlettype = outlettype;
+    return add(box);
+  }
+
+  function message(text, x, y) {
+    return add({
+      maxclass: 'message',
+      text,
+      numinlets: 2,
+      numoutlets: 1,
+      outlettype: [''],
+      patching_rect: [x, y, Math.max(40, text.length * 6.5), 20],
+    });
+  }
+
+  function comment(text, rect, justification = 1) {
+    return add({
+      maxclass: 'live.comment',
+      text,
+      textjustification: justification,
+      numinlets: 1,
+      numoutlets: 0,
+      patching_rect: [900 + rect[0], 20 + rect[1], rect[2], rect[3]],
+      presentation: 1,
+      presentation_rect: rect,
+    });
+  }
+
+  // Объект интерфейса с параметром Live. invisible: 1 - хранится в сете, но не
+  // автоматизируется; 2 - не хранится (кнопки).
+  function control(maxclass, name, rect, outlettype, valueof, extra) {
+    const id = add({
+      maxclass,
+      varname: name,
+      numinlets: 1,
+      numoutlets: outlettype.length,
+      outlettype,
+      parameter_enable: 1,
+      patching_rect: [900 + rect[0], 20 + rect[1], rect[2], rect[3]],
+      presentation: 1,
+      presentation_rect: rect,
+      saved_attribute_attributes: {
+        valueof: { parameter_longname: name, parameter_shortname: name, ...valueof },
+      },
+      ...extra,
+    });
+    parameters[id] = [name, name, 0];
+    return id;
+  }
+
+  function stored(initial, rest) {
+    return {
+      parameter_invisible: 1,
+      parameter_initial_enable: 1,
+      parameter_initial: [initial],
+      ...rest,
+    };
+  }
+
+  function menu(name, rect, items, initial) {
+    return control('live.menu', name, rect, ['', '', 'float'],
+      stored(initial, { parameter_type: 2, parameter_enum: items, parameter_mmax: items.length - 1 }));
+  }
+
+  function toggle(name, rect, label, initial) {
+    return control('live.text', name, rect, ['', ''],
+      stored(initial, { parameter_type: 2, parameter_enum: ['off', 'on'], parameter_mmax: 1 }),
+      { text: label, texton: label });
+  }
+
+  function button(name, rect, label) {
+    return control('live.text', name, rect, ['', ''],
+      { parameter_type: 2, parameter_enum: ['off', 'on'], parameter_mmax: 1, parameter_invisible: 2 },
+      { mode: 0, text: label, texton: label });
+  }
+
+  // ----- скрипт и таблица шагов -----
+  const v8 = object('v8 td3.js', 300, 300, 1, ['', ''], {
+    filename: 'td3.js',
+    saved_object_attributes: { parameter_enable: 0 },
+    textfile: { filename: 'td3.js', flags: 0, embed: 0, autowatch: 1 },
+  });
+  const coll = object('coll', 300, 360, 1, ['', '', '', '']);
+  connect(v8, 0, coll, 0);
+
+  const thisDevice = object('live.thisdevice', 300, 220, 1, ['bang', 'int', 'int']);
+  const sync = message('sync', 300, 250);
+  connect(thisDevice, 0, sync, 0);
+  connect(sync, 0, v8, 0);
+
+  const config = message(
+    'config baseNote 36 gate 0.5 slideOverlap 0.1 accentVelocity 120 normalVelocity 80', 400, 250);
+  connect(config, 0, v8, 0);
+
+  // ----- часы -> coll -> MIDI -----
+  const metro = object('metro 16n @quantize 16n @active 1', 20, 220, 2, ['bang']);
+  const transport = object('transport', 20, 260, 2,
+    ['int', 'int', 'float', 'float', 'float', '', 'int', 'float', '']);
+  const expr = object('expr (int($f1 + 60) / 120) % $i2 + 1', 20, 300, 2, ['']);
+  const route = object('route -1', 300, 400, 2, ['', '']);
+  const unpack = object('unpack 0 0 0.', 300, 440, 1, ['int', 'int', 'float']);
+  const translate = object('translate ticks ms', 380, 480, 1, ['']);
+  const makenote = object('makenote 80 100 @repeatmode 1', 300, 520, 3, ['float', 'float']);
+  const pack = object('pack 0 0', 300, 560, 2, ['']);
+  const midiformat = object('midiformat', 300, 600, 7, ['int', '']);
+  const midiin = object('midiin', 200, 600, 1, ['int']);
+  const midiout = object('midiout', 300, 640, 1, []);
+
+  connect(metro, 0, transport, 0);
+  connect(transport, 7, expr, 0); // raw ticks
+  connect(v8, 1, expr, 1); // длина паттерна
+  connect(expr, 0, coll, 0);
+  connect(coll, 0, route, 0);
+  connect(route, 1, unpack, 0); // -1 (пауза) уходит в левый outlet и теряется
+  connect(unpack, 0, makenote, 0);
+  connect(unpack, 1, makenote, 1);
+  connect(unpack, 2, translate, 0);
+  connect(translate, 0, makenote, 2);
+  connect(makenote, 0, pack, 0);
+  connect(makenote, 1, pack, 1);
+  connect(pack, 0, midiformat, 0);
+  connect(midiformat, 0, midiout, 0);
+  connect(midiin, 0, midiout, 0);
+
+  // ----- отпустить ноты при остановке -----
+  const plugsync = object('plugsync~', 20, 420, 1,
+    ['int', 'int', 'int', 'float', 'list', 'float', 'float', 'int', 'int']);
+  const change = object('change', 20, 460, 1, ['', 'int', 'int']);
+  const sel = object('sel 0', 20, 500, 2, ['bang', '']);
+  const stop = message('stop', 20, 540);
+  connect(plugsync, 0, change, 0);
+  connect(change, 0, sel, 0);
+  connect(sel, 0, stop, 0);
+  connect(stop, 0, makenote, 0);
+
+  // ----- интерфейс -----
+  function toScript(id, name, y) {
+    const prepend = object(`prepend ui ${name}`, 900, y, 1, ['']);
+    connect(id, 0, prepend, 0);
+    connect(prepend, 0, v8, 0);
+  }
+
+  const random = button('random', [6, 24, 44, 15], 'RND');
+  const clear = button('clear', [6, 43, 44, 15], 'CLR');
+  const randomize = message('randomize', 400, 220);
+  const clearMessage = message('clear', 480, 220);
+  connect(random, 0, randomize, 0);
+  connect(randomize, 0, v8, 0);
+  connect(clear, 0, clearMessage, 0);
+  connect(clearMessage, 0, v8, 0);
+
+  comment('LENGTH', [4, 66, 48, 18]);
+  const length = control('live.numbox', 'pattern_length', [10, 84, 36, 15], ['', 'float'],
+    stored(STEPS, { parameter_type: 1, parameter_mmin: 1, parameter_mmax: STEPS, parameter_unitstyle: 0 }));
+  let row = 200;
+  toScript(length, 'pattern_length', row);
+
+  for (const [field, label] of Object.entries(ROW_LABELS)) {
+    comment(label, [54, ROWS[field] - 1, 38, 16], 2);
+  }
+
+  // ----- столбики высот -----
+  // live.step с одним слоем extra1 (mode 4), как дорожка pitch в Mono Sequencer.
+  // Значение = нота + 1. Паттерн не хранит, поэтому parameter_enable 0.
+  const barsRect = [GRID_X, ROWS.bars, STEPS * COLUMN, BARS_HEIGHT];
+  comment('PITCH', [54, ROWS.bars + 22, 38, 16], 2);
+  const bars = add({
+    maxclass: 'live.step',
+    varname: 'bars',
+    mode: 4,
+    nseq: 1,
+    pitch_active: 0,
+    velocity_active: 0,
+    duration_active: 0,
+    extra2_active: 0,
+    extra1_min: 0,
+    extra1_max: NOTES.length,
+    extra_thickness: 1,
+    loopruler: 0,
+    unitruler: 0,
+    numinlets: 1,
+    numoutlets: 5,
+    outlettype: ['', '', '', '', ''],
+    parameter_enable: 0,
+    patching_rect: [1100, 20, barsRect[2], barsRect[3]],
+    presentation: 1,
+    presentation_rect: barsRect,
+  });
+  // правка мышью -> "changed" -> спросить все значения -> в скрипт
+  const barsRoute = object('route changed extra1', 1100, 100, 3, ['', '', '']);
+  const getBars = message('getextra1', 1100, 130);
+  const toBars = object('prepend bars', 1200, 130, 1, ['']);
+  connect(bars, 3, barsRoute, 0);
+  connect(barsRoute, 0, getBars, 0);
+  connect(getBars, 0, bars, 0);
+  connect(barsRoute, 1, toBars, 0);
+  connect(toBars, 0, v8, 0);
+
+  for (let step = 1; step <= STEPS; step++) {
+    const x = GRID_X + (step - 1) * COLUMN;
+    const rect = (field) => [x, ROWS[field], COLUMN - 2, 15];
+    comment(String(step), [x, ROWS.number, COLUMN - 2, 14]);
+    toScript(menu(`note_${step}`, rect('note'), NOTES, 0), `note_${step}`, (row += 24));
+    toScript(menu(`oct_${step}`, rect('oct'), OCTAVES, 1), `oct_${step}`, (row += 24));
+    for (const [field, label] of Object.entries(TOGGLES)) {
+      const name = `${field}_${step}`;
+      toScript(toggle(name, rect(field), label, field === 'rest' ? 1 : 0), name, (row += 24));
+    }
+  }
+
+  return {
+    fileversion: 1,
+    appversion: { major: 9, minor: 1, revision: 5, architecture: 'x64', modernui: 1 },
+    classnamespace: 'box',
+    rect: [65, 100, 1000, 720],
+    openrect: [0, 0, 0, 169],
+    openinpresentation: 1,
+    default_fontsize: 10,
+    default_fontface: 0,
+    default_fontname: 'Arial Bold',
+    gridonopen: 1,
+    gridsize: [8, 8],
+    devicewidth: GRID_X + STEPS * COLUMN + 6,
+    boxes,
+    lines,
+    parameters,
+    dependency_cache: [],
+    latency: 0,
+    project: {
+      version: 1,
+      creationdate: 3590052786,
+      modificationdate: 3590052786,
+      viewrect: [0, 0, 300, 500],
+      autoorganize: 1,
+      hideprojectwindow: 1,
+      showdependencies: 1,
+      autolocalize: 0,
+      contents: { patchers: {} },
+      layout: {},
+      searchpath: {},
+      detailsvisible: 0,
+      amxdtype: 1835887981, // 'mmmm' - MIDI effect
+      readonly: 0,
+      devpathtype: 0,
+      devpath: '.',
+      sortmode: 0,
+      viewmode: 0,
+    },
+    autosave: 0,
+  };
+}
+
+function uint32(n) {
+  const b = Buffer.alloc(4);
+  b.writeUInt32LE(n);
+  return b;
+}
+
+// 'ampf' 4 'mmmm' 'meta' 4 0 'ptch' <длина> <JSON> '\n' NUL
+function buildAmxd() {
+  const json = Buffer.from(JSON.stringify({ patcher: buildPatcher() }, null, '\t') + '\n\0', 'utf8');
+  return Buffer.concat([
+    Buffer.from('ampf'), uint32(4), Buffer.from('mmmm'),
+    Buffer.from('meta'), uint32(4), uint32(0),
+    Buffer.from('ptch'), uint32(json.length), json,
+  ]);
+}
+
+if (require.main === module) {
+  fs.writeFileSync(OUT, buildAmxd());
+  console.log(`built ${path.relative(process.cwd(), OUT)}`);
+}
+
+module.exports = { buildPatcher, buildAmxd };

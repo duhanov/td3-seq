@@ -239,3 +239,12 @@ test('huge shifts return at once and stay valid', { timeout: 2000 }, () => {
     assert.deepStrictEqual(notes(Pattern.rotate(p, n)).sort(), [1, 2, 3]);
   }
 });
+
+// Объект js в Max понимает только ES5.
+test('src/ stays within ES5 syntax', () => {
+  const dir = path.join(__dirname, '..', 'src');
+  for (const file of fs.readdirSync(dir)) {
+    const code = fs.readFileSync(path.join(dir, file), 'utf8').replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /\b(let|const|class)\s|=>|`|\.\.\./, file);
+  }
+});
