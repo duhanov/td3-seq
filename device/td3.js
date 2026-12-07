@@ -450,6 +450,8 @@ var Midi = (function () {
 // Столбики высот - live.step с именем "bars" (слой extra1, значение = нота + 1,
 // чтобы у C тоже был виден столбик). Он ничего не хранит: это второй способ
 // редактировать меню note_*. Правка мышью приходит сообщением "bars".
+// Так же устроена дорожка включения шагов "gates" (1 = играет, 0 = пауза):
+// второй способ редактировать скрытые rest_*; правка приходит сообщением "gates".
 
 inlets = 1;
 outlets = 2;
@@ -474,21 +476,37 @@ var Device = (function () {
     return step[field] ? 1 : 0;
   }
 
-  function showBars() {
-    var bars = control('bars');
-    if (!bars) return;
+  // Дорожки live.step. Значения лежат в слое extra1.
+  function showLane(name, valueOf) {
+    var lane = control(name);
+    if (!lane) return;
     var args = ['extra1', 1]; // с первого шага
-    pattern.steps.forEach(function (step) { args.push(step.note + 1); });
-    bars.message.apply(bars, args);
+    pattern.steps.forEach(function (step) { args.push(valueOf(step)); });
+    lane.message.apply(lane, args);
   }
 
-  // values - все столбики после правки мышью
-  function applyBars(values) {
+  function showBars() {
+    showLane('bars', function (step) { return step.note + 1; });
+  }
+
+  function showGates() {
+    showLane('gates', function (step) { return step.rest ? 0 : 1; });
+  }
+
+  // все значения дорожки после правки мышью
+  function laneValues(values) {
     if (values.length < Pattern.MAX_STEPS) {
       throw new Error('expected ' + Pattern.MAX_STEPS + ' values, got ' + values.length);
     }
-    var notes = values.slice(0, Pattern.MAX_STEPS).map(function (v) {
-      if (typeof v !== 'number' || !isFinite(v)) throw new Error('bad bar value: ' + v);
+    return values.slice(0, Pattern.MAX_STEPS).map(function (v) {
+      if (typeof v !== 'number' || !isFinite(v)) throw new Error('bad lane value: ' + v);
+      return v;
+    });
+  }
+
+  function applyBars(values) {
+    var raw = laneValues(values);
+    var notes = raw.map(function (v) {
       return Math.max(0, Math.min(12, Math.round(v) - 1));
     });
     notes.forEach(function (note, i) {
@@ -500,12 +518,23 @@ var Device = (function () {
       if (menu) menu.message('set', note);
     });
     // вернуть на место только то, что вышло за диапазон: не мешать мыши
-    var outside = notes.some(function (note, i) { return values[i] !== note + 1; });
+    var outside = notes.some(function (note, i) { return raw[i] !== note + 1; });
     if (outside) showBars();
+  }
+
+  function applyGates(values) {
+    laneValues(values).forEach(function (v, i) {
+      var rest = !(v > 0);
+      if (rest === pattern.steps[i].rest) return;
+      pattern = Pattern.setStep(pattern, i, { rest: rest });
+      var stored = control('rest_' + (i + 1));
+      if (stored) stored.message('set', rest ? 1 : 0);
+    });
   }
 
   function show() {
     showBars();
+    showGates();
     var length = control('pattern_length');
     if (length) length.message('set', pattern.length);
     pattern.steps.forEach(function (step, i) {
@@ -582,11 +611,17 @@ var Device = (function () {
       run('ui', function () {
         applyControl(name, value);
         if (!quiet && name.indexOf('note_') === 0) showBars();
+        if (!quiet && name.indexOf('rest_') === 0) showGates();
       });
     },
     bars: function (values) {
       run('bars', function () {
         applyBars(values);
+      });
+    },
+    gates: function (values) {
+      run('gates', function () {
+        applyGates(values);
       });
     },
     // Читает все значения из интерфейса. В хранящие объекты ничего не пишет,
@@ -604,9 +639,12 @@ var Device = (function () {
       });
       quiet = false;
       run('sync', function () {
-        var bars = control('bars');
-        if (bars) bars.message('nstep', Pattern.MAX_STEPS);
+        ['bars', 'gates'].forEach(function (name) {
+          var lane = control(name);
+          if (lane) lane.message('nstep', Pattern.MAX_STEPS);
+        });
         showBars();
+        showGates();
       });
     },
     refresh: function () {
@@ -667,6 +705,10 @@ function ui(name, value) {
 
 function bars() {
   Device.bars(Array.prototype.slice.call(arguments));
+}
+
+function gates() {
+  Device.gates(Array.prototype.slice.call(arguments));
 }
 
 function sync() {

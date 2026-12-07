@@ -12,10 +12,11 @@ const OCTAVES = ['DN', '-', 'UP'];
 // Раскладка окна девайса (высота у всех девайсов Live 169 px)
 const GRID_X = 94;
 const COLUMN = 34;
-const ROWS = { number: 0, bars: 14, note: 74, oct: 90, accent: 106, slide: 122, tie: 138, rest: 154 };
+const ROWS = { number: 0, bars: 13, note: 73, oct: 88, accent: 103, slide: 118, tie: 133, gates: 149 };
 const BARS_HEIGHT = 58;
-const ROW_LABELS = { note: 'NOTE', oct: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', rest: 'REST' };
-const TOGGLES = { accent: 'ACC', slide: 'SLD', tie: 'TIE', rest: 'RST' };
+const GATES_HEIGHT = 20;
+const ROW_LABELS = { note: 'NOTE', oct: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', gates: 'ON' };
+const TOGGLES = { accent: 'ACC', slide: 'SLD', tie: 'TIE' };
 
 function buildPatcher() {
   const boxes = [];
@@ -79,9 +80,9 @@ function buildPatcher() {
       numoutlets: outlettype.length,
       outlettype,
       parameter_enable: 1,
-      patching_rect: [900 + rect[0], 20 + rect[1], rect[2], rect[3]],
-      presentation: 1,
-      presentation_rect: rect,
+      ...(rect
+        ? { patching_rect: [900 + rect[0], 20 + rect[1], rect[2], rect[3]], presentation: 1, presentation_rect: rect }
+        : { patching_rect: [1060, 200, 40, 15] }),
       saved_attribute_attributes: {
         valueof: { parameter_longname: name, parameter_shortname: name, ...valueof },
       },
@@ -202,42 +203,76 @@ function buildPatcher() {
     comment(label, [54, ROWS[field] - 1, 38, 16], 2);
   }
 
-  // ----- столбики высот -----
-  // live.step с одним слоем extra1 (mode 4), как дорожка pitch в Mono Sequencer.
-  // Значение = нота + 1. Паттерн не хранит, поэтому parameter_enable 0.
-  const barsRect = [GRID_X, ROWS.bars, STEPS * COLUMN, BARS_HEIGHT];
+  // ----- дорожки live.step -----
+  // Как в Mono Sequencer: live.step с одним слоем extra1 (mode 4). Паттерн не
+  // хранят (parameter_enable 0). Правка мышью: "changed" -> спросить все
+  // значения -> в скрипт под именем дорожки.
+  function lane(name, y, height, max, patchX, extra) {
+    const rect = [GRID_X, y, STEPS * COLUMN, height];
+    const id = add({
+      maxclass: 'live.step',
+      varname: name,
+      mode: 4,
+      nseq: 1,
+      pitch_active: 0,
+      velocity_active: 0,
+      duration_active: 0,
+      extra2_active: 0,
+      extra1_min: 0,
+      extra1_max: max,
+      extra_thickness: 1,
+      loopruler: 0,
+      unitruler: 0,
+      numinlets: 1,
+      numoutlets: 5,
+      outlettype: ['', '', '', '', ''],
+      parameter_enable: 0,
+      patching_rect: [patchX, 20, rect[2], rect[3]],
+      presentation: 1,
+      presentation_rect: rect,
+      ...extra,
+    });
+    const router = object('route changed extra1', patchX, 100, 3, ['', '', '']);
+    const ask = message('getextra1', patchX, 130);
+    const send = object(`prepend ${name}`, patchX + 100, 130, 1, ['']);
+    connect(id, 3, router, 0);
+    connect(router, 0, ask, 0);
+    connect(ask, 0, id, 0);
+    connect(router, 1, send, 0);
+    connect(send, 0, v8, 0);
+    return id;
+  }
+
+  // цвета из Mono Sequencer; hbgcolor подсвечивает играющий шаг
+  const STEP_COLORS = {
+    stepcolor: [0.278431, 0.839216, 1, 1],
+    stepcolor2: [0.24247, 0.760542, 1, 1],
+  };
+
   comment('PITCH', [54, ROWS.bars + 22, 38, 16], 2);
-  const bars = add({
-    maxclass: 'live.step',
-    varname: 'bars',
-    mode: 4,
-    nseq: 1,
-    pitch_active: 0,
-    velocity_active: 0,
-    duration_active: 0,
-    extra2_active: 0,
-    extra1_min: 0,
-    extra1_max: NOTES.length,
-    extra_thickness: 1,
-    loopruler: 0,
-    unitruler: 0,
-    numinlets: 1,
-    numoutlets: 5,
-    outlettype: ['', '', '', '', ''],
-    parameter_enable: 0,
-    patching_rect: [1100, 20, barsRect[2], barsRect[3]],
-    presentation: 1,
-    presentation_rect: barsRect,
+  const bars = lane('bars', ROWS.bars, BARS_HEIGHT, NOTES.length, 1100, { // нота + 1
+    ...STEP_COLORS,
+    bgcolor: [0.094118, 0.113725, 0.137255, 0],
+    bgcolor2: [0.094118, 0.113725, 0.137255, 1],
+    hbgcolor: [1, 1, 1, 0.2],
   });
-  // правка мышью -> "changed" -> спросить все значения -> в скрипт
-  const barsRoute = object('route changed extra1', 1100, 100, 3, ['', '', '']);
-  const getBars = message('getextra1', 1100, 130);
-  const toBars = object('prepend bars', 1200, 130, 1, ['']);
-  connect(bars, 3, barsRoute, 0);
-  connect(barsRoute, 0, getBars, 0);
-  connect(getBars, 0, bars, 0);
-  connect(barsRoute, 1, toBars, 0);
-  connect(toBars, 0, v8, 0);
+  const gates = lane('gates', ROWS.gates, GATES_HEIGHT, 1, 1700, {
+    ...STEP_COLORS,
+    bgcolor: [0, 0, 0, 1],
+    bgcolor2: [0.301961, 0.337255, 0.403922, 1],
+    hbgcolor: [1, 1, 1, 0.48],
+  });
+
+  // ----- подсветка играющего шага -----
+  // "set n" только отмечает текущий шаг дорожки, "reset" снимает отметку.
+  const playhead = object('prepend set', 120, 340, 1, ['']);
+  const unmark = message('reset', 80, 540);
+  connect(expr, 0, playhead, 0);
+  connect(sel, 0, unmark, 0);
+  for (const id of [bars, gates]) {
+    connect(playhead, 0, id, 0);
+    connect(unmark, 0, id, 0);
+  }
 
   for (let step = 1; step <= STEPS; step++) {
     const x = GRID_X + (step - 1) * COLUMN;
@@ -247,8 +282,10 @@ function buildPatcher() {
     toScript(menu(`oct_${step}`, rect('oct'), OCTAVES, 1), `oct_${step}`, (row += 24));
     for (const [field, label] of Object.entries(TOGGLES)) {
       const name = `${field}_${step}`;
-      toScript(toggle(name, rect(field), label, field === 'rest' ? 1 : 0), name, (row += 24));
+      toScript(toggle(name, rect(field), label, 0), name, (row += 24));
     }
+    // пауза хранится здесь, а редактируется дорожкой gates, поэтому не в окне
+    toScript(toggle(`rest_${step}`, null, 'RST', 1), `rest_${step}`, (row += 24));
   }
 
   return {
