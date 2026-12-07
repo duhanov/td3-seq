@@ -45,9 +45,10 @@ function openDevice(saved) {
     }
   }
   // live.step: хранит только то, что ему прислали
-  const lanes = { bars: Array(16).fill(0), gates: Array(16).fill(0) };
+  const lanes = { bars: Array(16).fill(0), gates: Array(16).fill(0), octaves: Array(16).fill(0) };
   const bars = lanes.bars;
   const gates = lanes.gates;
+  const inactive = new Set();
   context.patcher = {
     getnamed: (name) => (lanes[name] ? {
       message: (selector, ...args) => {
@@ -57,6 +58,7 @@ function openDevice(saved) {
     } : values.has(name) ? {
       message: (selector, value) => {
         if (selector === 'set') values.set(name, value);
+        else if (selector === 'active') inactive[value ? 'delete' : 'add'](name);
         else if (selector === 'outputvalue') output(name);
         else assert.fail(`unexpected message ${selector} to ${name}`);
       },
@@ -65,11 +67,15 @@ function openDevice(saved) {
   vm.runInContext(build(), max);
 
   return {
-    max, values, table, errors, bars, gates,
+    max, values, table, errors, bars, gates, inactive, octaves: lanes.octaves,
     // правка мышью: меняется столбик, патч спрашивает все значения и шлёт в скрипт
     drag(step, value) {
       bars[step - 1] = value;
       max.bars(...bars);
+    },
+    shift(step, value) {
+      lanes.octaves[step - 1] = value;
+      max.octaves(...lanes.octaves);
     },
     paint(step, value) {
       gates[step - 1] = value;
@@ -199,8 +205,8 @@ test('the message boxes in the patch are accepted by the script', () => {
 
 const lane = (name) => [...boxes.values()].find((b) => b.maxclass === 'live.step' && b.varname === name);
 
-test('mouse edits of both lanes are wired to the script', () => {
-  for (const name of ['bars', 'gates']) {
+test('mouse edits of every lane are wired to the script', () => {
+  for (const name of ['bars', 'octaves', 'gates']) {
     const step = lane(name);
     const [route] = targets(step.id, 3);
     assert.strictEqual(route.box.text, 'route changed extra1');
@@ -211,13 +217,13 @@ test('mouse edits of both lanes are wired to the script', () => {
   }
 });
 
-test('the clock marks the playing step on both lanes and Stop clears it', () => {
+test('the clock marks the playing step on every lane and Stop clears it', () => {
   const find = (text) => [...boxes.values()].find((b) => b.text === text);
   const expr = [...boxes.values()].find((b) => (b.text || '').startsWith('expr '));
   assert.ok(targets(expr.id).some((t) => t.box === find('prepend set')));
   assert.ok(targets(find('sel 0').id).some((t) => t.box === find('reset')));
   for (const source of [find('prepend set'), find('reset')]) {
-    assert.deepStrictEqual(targets(source.id).map((t) => t.box.varname).sort(), ['bars', 'gates']);
+    assert.deepStrictEqual(targets(source.id).map((t) => t.box.varname).sort(), ['bars', 'gates', 'octaves']);
   }
 });
 
@@ -246,12 +252,42 @@ test('the gate lane follows randomize, clear and a reloaded set', () => {
   assert.deepStrictEqual(d.gates, Array(16).fill(0));
 });
 
-test('rest is stored but not shown as a button', () => {
+test('rest and octave are stored but edited only through the lanes', () => {
   for (let i = 1; i <= 16; i++) {
-    const box = [...boxes.values()].find((b) => b.varname === `rest_${i}`);
-    assert.ok(!box.presentation);
-    assert.strictEqual(box.saved_attribute_attributes.valueof.parameter_invisible, 1);
+    for (const name of [`rest_${i}`, `oct_${i}`]) {
+      const box = [...boxes.values()].find((b) => b.varname === name);
+      assert.ok(!box.presentation, name);
+      assert.strictEqual(box.saved_attribute_attributes.valueof.parameter_invisible, 1);
+    }
   }
+});
+
+test('the octave lane shifts steps down and up', () => {
+  const octave = lane('octaves');
+  assert.deepStrictEqual([octave.extra1_min, octave.extra1_max, octave.extra1_signed], [-1, 1, 1]);
+  const d = openDevice();
+  d.max.sync();
+  assert.deepStrictEqual(d.octaves, Array(16).fill(0));
+  d.paint(1, 1);
+  d.shift(1, 1);
+  assert.deepStrictEqual([d.values.get('oct_1'), d.table.get(1)], [2, '48 80 60']);
+  d.shift(1, -1);
+  assert.deepStrictEqual([d.values.get('oct_1'), d.table.get(1)], [0, '24 80 60']);
+  d.shift(1, 0);
+  assert.deepStrictEqual([d.values.get('oct_1'), d.table.get(1)], [1, '36 80 60']);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('the octave lane follows randomize, clear and a reloaded set', () => {
+  const d = openDevice();
+  const expected = (device) => Array.from({ length: 16 }, (_, i) => device.values.get(`oct_${i + 1}`) - 1);
+  d.max.randomize('octUpDensity', 0.5, 'octDownDensity', 0.5);
+  assert.deepStrictEqual(d.octaves, expected(d));
+  const reloaded = openDevice(new Map(d.values));
+  reloaded.max.sync();
+  assert.deepStrictEqual(reloaded.octaves, expected(d));
+  d.max.clear();
+  assert.deepStrictEqual(d.octaves, Array(16).fill(0));
 });
 
 test('dragging a bar changes the note, its menu and the step table', () => {
@@ -296,4 +332,53 @@ test('a short or broken bar list is rejected without changes', () => {
   d.max.bars(...Array(15).fill(5), 'x');
   assert.strictEqual(d.errors.length, 2);
   assert.strictEqual(d.values.get('note_1'), 0);
+});
+
+const dimmedSteps = (d) => [...d.inactive].sort();
+const tiedSteps = (d) => Array.from({ length: 16 }, (_, i) => i + 1)
+  .filter((i) => d.values.get(`tie_${i}`)).map((i) => `accent_${i}`).sort();
+
+test('TIE dims the ACC button of that step only and keeps its value', () => {
+  const d = openDevice();
+  d.max.sync();
+  assert.deepStrictEqual(dimmedSteps(d), []);
+  d.click('accent_3', 1);
+  d.click('tie_3', 1);
+  assert.deepStrictEqual(dimmedSteps(d), ['accent_3']);
+  assert.strictEqual(d.values.get('accent_3'), 1);
+  d.click('tie_3', 0);
+  assert.deepStrictEqual(dimmedSteps(d), []);
+  d.click('rest_3', 0);
+  assert.strictEqual(d.table.get(3), '36 120 60');
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('removing TIE picks up whatever the dimmed button shows', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('rest_1', 0);
+  d.click('tie_1', 1);
+  d.values.set('accent_1', 1); // изменилась без вывода, пока была неактивна
+  d.click('tie_1', 0);
+  assert.strictEqual(d.table.get(1), '36 120 60');
+});
+
+test('dimming follows setstep, randomize, clear and a reloaded set', () => {
+  const d = openDevice();
+  d.max.setstep(2, 'tie', 1, 'accent', 1);
+  assert.deepStrictEqual(dimmedSteps(d), ['accent_2']);
+  d.max.setstep(2, 'tie', 0, 'accent', 0);
+  assert.deepStrictEqual([dimmedSteps(d), d.values.get('accent_2')], [[], 0]);
+  for (let run = 0; run < 30; run++) {
+    d.max.randomize('tieDensity', 0.6, 'restDensity', 0.1);
+    assert.deepStrictEqual(dimmedSteps(d), tiedSteps(d));
+  }
+  d.max.randomize('tieDensity', 1, 'restDensity', 0);
+  const reloaded = openDevice(new Map(d.values));
+  reloaded.max.sync();
+  assert.deepStrictEqual(dimmedSteps(reloaded), tiedSteps(d));
+  assert.deepStrictEqual(reloaded.rows(), d.rows());
+  d.max.clear();
+  assert.deepStrictEqual(dimmedSteps(d), []);
+  assert.deepStrictEqual(d.errors, []);
 });

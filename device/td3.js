@@ -452,6 +452,7 @@ var Midi = (function () {
 // редактировать меню note_*. Правка мышью приходит сообщением "bars".
 // Так же устроена дорожка включения шагов "gates" (1 = играет, 0 = пауза):
 // второй способ редактировать скрытые rest_*; правка приходит сообщением "gates".
+// И дорожка октав "octaves" (-1 вниз, 0, 1 вверх) для скрытых меню oct_*.
 
 inlets = 1;
 outlets = 2;
@@ -464,6 +465,7 @@ var Device = (function () {
   var pattern = Pattern.create();
   var config = {};
   var quiet = false; // во время sync таблица выдаётся один раз в конце
+  var dimmed = [];   // на каких шагах кнопка ACC сейчас затемнена
 
   function control(name) {
     return jsthisRef.patcher ? jsthisRef.patcher.getnamed(name) : null;
@@ -491,6 +493,10 @@ var Device = (function () {
 
   function showGates() {
     showLane('gates', function (step) { return step.rest ? 0 : 1; });
+  }
+
+  function showOctaves() {
+    showLane('octaves', function (step) { return uiValue(step, 'oct') - 1; });
   }
 
   // все значения дорожки после правки мышью
@@ -532,7 +538,33 @@ var Device = (function () {
     });
   }
 
+  function applyOctaves(values) {
+    laneValues(values).forEach(function (v, i) {
+      var octave = Math.max(-1, Math.min(1, Math.round(v)));
+      if (octave === uiValue(pattern.steps[i], 'oct') - 1) return;
+      pattern = Pattern.setStep(pattern, i,
+        { octUp: octave === 1, octDown: octave === -1 });
+      var stored = control('oct_' + (i + 1));
+      if (stored) stored.message('set', octave + 1);
+    });
+  }
+
+  // У шага с tie нет своего note-on, поэтому акцент на нём не работает:
+  // кнопка ACC затемняется. Значение акцента при этом сохраняется.
+  function showAccents() {
+    pattern.steps.forEach(function (step, i) {
+      var button = control('accent_' + (i + 1));
+      if (!button) return;
+      var wasDimmed = dimmed[i];
+      dimmed[i] = step.tie;
+      button.message('active', step.tie ? 0 : 1);
+      // пока кнопка была неактивна, она ничего не присылала: перечитать
+      if (wasDimmed && !step.tie) button.message('outputvalue');
+    });
+  }
+
   function show() {
+    showOctaves();
     showBars();
     showGates();
     var length = control('pattern_length');
@@ -543,6 +575,7 @@ var Device = (function () {
         if (obj) obj.message('set', uiValue(step, field));
       });
     });
+    showAccents(); // только после записи значений в кнопки
   }
 
   // Значение из интерфейса пишется как есть. Все поля независимы, поэтому
@@ -612,6 +645,8 @@ var Device = (function () {
         applyControl(name, value);
         if (!quiet && name.indexOf('note_') === 0) showBars();
         if (!quiet && name.indexOf('rest_') === 0) showGates();
+        if (!quiet && name.indexOf('oct_') === 0) showOctaves();
+        if (!quiet && name.indexOf('tie_') === 0) showAccents();
       });
     },
     bars: function (values) {
@@ -622,6 +657,11 @@ var Device = (function () {
     gates: function (values) {
       run('gates', function () {
         applyGates(values);
+      });
+    },
+    octaves: function (values) {
+      run('octaves', function () {
+        applyOctaves(values);
       });
     },
     // Читает все значения из интерфейса. В хранящие объекты ничего не пишет,
@@ -639,12 +679,14 @@ var Device = (function () {
       });
       quiet = false;
       run('sync', function () {
-        ['bars', 'gates'].forEach(function (name) {
+        ['bars', 'octaves', 'gates'].forEach(function (name) {
           var lane = control(name);
           if (lane) lane.message('nstep', Pattern.MAX_STEPS);
         });
         showBars();
+        showOctaves();
         showGates();
+        showAccents();
       });
     },
     refresh: function () {
@@ -709,6 +751,10 @@ function bars() {
 
 function gates() {
   Device.gates(Array.prototype.slice.call(arguments));
+}
+
+function octaves() {
+  Device.octaves(Array.prototype.slice.call(arguments));
 }
 
 function sync() {

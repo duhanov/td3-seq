@@ -12,10 +12,11 @@ const OCTAVES = ['DN', '-', 'UP'];
 // Раскладка окна девайса (высота у всех девайсов Live 169 px)
 const GRID_X = 94;
 const COLUMN = 34;
-const ROWS = { number: 0, bars: 13, note: 73, oct: 88, accent: 103, slide: 118, tie: 133, gates: 149 };
+const ROWS = { bars: 0, note: 59, octaves: 74, accent: 103, slide: 118, tie: 133, gates: 149 };
 const BARS_HEIGHT = 58;
+const OCTAVES_HEIGHT = 28;
 const GATES_HEIGHT = 20;
-const ROW_LABELS = { note: 'NOTE', oct: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', gates: 'ON' };
+const ROW_LABELS = { note: 'NOTE', octaves: 'OCT', accent: 'ACC', slide: 'SLIDE', tie: 'TIE', gates: 'ON' };
 const TOGGLES = { accent: 'ACC', slide: 'SLD', tie: 'TIE' };
 
 function buildPatcher() {
@@ -200,14 +201,15 @@ function buildPatcher() {
   toScript(length, 'pattern_length', row);
 
   for (const [field, label] of Object.entries(ROW_LABELS)) {
-    comment(label, [54, ROWS[field] - 1, 38, 16], 2);
+    const middle = field === 'octaves' ? (OCTAVES_HEIGHT - 16) / 2 : -1;
+    comment(label, [54, ROWS[field] + middle, 38, 16], 2);
   }
 
   // ----- дорожки live.step -----
   // Как в Mono Sequencer: live.step с одним слоем extra1 (mode 4). Паттерн не
   // хранят (parameter_enable 0). Правка мышью: "changed" -> спросить все
   // значения -> в скрипт под именем дорожки.
-  function lane(name, y, height, max, patchX, extra) {
+  function lane(name, y, height, [min, max], patchX, extra) {
     const rect = [GRID_X, y, STEPS * COLUMN, height];
     const id = add({
       maxclass: 'live.step',
@@ -218,7 +220,7 @@ function buildPatcher() {
       velocity_active: 0,
       duration_active: 0,
       extra2_active: 0,
-      extra1_min: 0,
+      extra1_min: min,
       extra1_max: max,
       extra_thickness: 1,
       loopruler: 0,
@@ -249,14 +251,22 @@ function buildPatcher() {
     stepcolor2: [0.24247, 0.760542, 1, 1],
   };
 
-  comment('PITCH', [54, ROWS.bars + 22, 38, 16], 2);
-  const bars = lane('bars', ROWS.bars, BARS_HEIGHT, NOTES.length, 1100, { // нота + 1
+  comment('PITCH', [54, ROWS.bars + 21, 38, 16], 2);
+  const bars = lane('bars', ROWS.bars, BARS_HEIGHT, [0, NOTES.length], 1100, { // нота + 1
     ...STEP_COLORS,
     bgcolor: [0.094118, 0.113725, 0.137255, 0],
     bgcolor2: [0.094118, 0.113725, 0.137255, 1],
     hbgcolor: [1, 1, 1, 0.2],
   });
-  const gates = lane('gates', ROWS.gates, GATES_HEIGHT, 1, 1700, {
+  // как дорожка октав в Mono Sequencer: знаковая, от средней линии
+  const octaves = lane('octaves', ROWS.octaves, OCTAVES_HEIGHT, [-1, 1], 2300, {
+    ...STEP_COLORS,
+    extra1_signed: 1,
+    bgcolor: [0.094118, 0.113725, 0.137255, 0],
+    bgcolor2: [0.094118, 0.113725, 0.137255, 1],
+    hbgcolor: [1, 1, 1, 0.2],
+  });
+  const gates = lane('gates', ROWS.gates, GATES_HEIGHT, [0, 1], 1700, {
     ...STEP_COLORS,
     bgcolor: [0, 0, 0, 1],
     bgcolor2: [0.301961, 0.337255, 0.403922, 1],
@@ -269,7 +279,7 @@ function buildPatcher() {
   const unmark = message('reset', 80, 540);
   connect(expr, 0, playhead, 0);
   connect(sel, 0, unmark, 0);
-  for (const id of [bars, gates]) {
+  for (const id of [bars, octaves, gates]) {
     connect(playhead, 0, id, 0);
     connect(unmark, 0, id, 0);
   }
@@ -277,9 +287,9 @@ function buildPatcher() {
   for (let step = 1; step <= STEPS; step++) {
     const x = GRID_X + (step - 1) * COLUMN;
     const rect = (field) => [x, ROWS[field], COLUMN - 2, 15];
-    comment(String(step), [x, ROWS.number, COLUMN - 2, 14]);
     toScript(menu(`note_${step}`, rect('note'), NOTES, 0), `note_${step}`, (row += 24));
-    toScript(menu(`oct_${step}`, rect('oct'), OCTAVES, 1), `oct_${step}`, (row += 24));
+    // октава хранится здесь, а редактируется дорожкой octaves, поэтому не в окне
+    toScript(menu(`oct_${step}`, null, OCTAVES, 1), `oct_${step}`, (row += 24));
     for (const [field, label] of Object.entries(TOGGLES)) {
       const name = `${field}_${step}`;
       toScript(toggle(name, rect(field), label, 0), name, (row += 24));
