@@ -52,9 +52,19 @@ function openDevice(saved) {
   const view = openView(buildView(), (values) => max.bars(...values));
   const gates = lanes.gates;
   const inactive = new Set();
+  // кнопки маски: не параметры, при открытии всегда выключены
+  const keys = new Map(Array.from({ length: 12 }, (_, i) => [`key_${i}`, 0]));
+  const help = { on: 0 }; // состояние кнопки "?"
   context.patcher = {
     getnamed: (name) => (name === 'pitch' ? {
       message: (selector, ...args) => view.send(selector, ...args),
+    } : keys.has(name) ? {
+      message: (selector, value) => {
+        assert.strictEqual(selector, 'set', name);
+        keys.set(name, value);
+      },
+    } : name === 'scale_help' ? {
+      message: (selector, value) => { help.on = value; },
     } : lanes[name] ? {
       message: (selector, ...args) => {
         if (selector === 'extra1') lanes[name].splice(args[0] - 1, args.length - 1, ...args.slice(1));
@@ -73,6 +83,28 @@ function openDevice(saved) {
 
   return {
     max, values, table, errors, gates, inactive, view, octaves: lanes.octaves,
+    mask: () => [...keys.values()],
+    // щелчок по кнопке маски
+    key(i) {
+      keys.set(`key_${i}`, 1 - keys.get(`key_${i}`));
+      const box = [...boxes.values()].find((b) => b.varname === `key_${i}`);
+      for (const { box: prepend } of targets(box.id)) {
+        const [, selector, arg] = prepend.text.split(' ');
+        max[selector](arg, keys.get(`key_${i}`));
+      }
+    },
+    restore: (name) => output(name),
+    // щелчок по "?" и то, что при этом нарисовано в дорожке PITCH
+    toggleHelp() {
+      help.on = 1 - help.on;
+      const box = [...boxes.values()].find((b) => b.varname === 'scale_help');
+      for (const { box: prepend } of targets(box.id)) {
+        const [, selector, arg] = prepend.text.split(' ');
+        max[selector](arg, help.on);
+      }
+    },
+    helpText: () => view.text().map((t) => t.text).join(' '),
+    help,
     get bars() { return view.notes().map((n) => n + 1); },
     // правка мышью по столбику: значение = нота + 1
     drag(step, value) {
@@ -113,7 +145,7 @@ test('every patch cord joins existing inlets and outlets', () => {
 test('names are unique, 97 stored controls, UI fits the device view', () => {
   const names = controls.map((b) => b.varname);
   assert.strictEqual(new Set(names).size, names.length);
-  assert.strictEqual(stored.length, 16 * 6 + 1);
+  assert.strictEqual(stored.length, 16 * 6 + 1 + 12);
   assert.strictEqual(generatorControls.length, 8);
   assert.strictEqual(Object.keys(patcher.parameters).length, controls.length);
   for (const box of boxes.values()) {
@@ -460,7 +492,8 @@ test('MUTATE changes a few steps using the MUTATE dial', () => {
 
 test('the scale menu matches the script and defaults to minor pentatonic', () => {
   const menu = controls.find((b) => b.varname === 'gen_scale').saved_attribute_attributes.valueof;
-  assert.strictEqual(menu.parameter_enum.length, 7);
+  assert.strictEqual(menu.parameter_enum.length, 13);
+  assert.strictEqual(menu.parameter_enum[12], 'Custom');
   assert.strictEqual(menu.parameter_enum[menu.parameter_initial[0]], 'Min Pent');
   const d = openDevice();
   d.max.sync();
@@ -491,7 +524,7 @@ test('RND and MUTATE sit together in the panel, CLR on its own row below', () =>
 test('all controls are left of the pattern and nothing overlaps', () => {
   const shown = [...boxes.values()].filter((b) => b.presentation);
   const gridX = shown.find((b) => b.varname === 'pitch').presentation_rect[0];
-  for (const name of ['gen_root', 'gen_scale', 'gen_density', 'mut_amount', 'random', 'mutate', 'clear', 'pattern_length']) {
+  for (const name of ['gen_root', 'gen_scale', 'gen_density', 'gen_accent', 'mut_amount', 'random', 'mutate', 'clear', 'pattern_length']) {
     const [x, , w] = controls.find((b) => b.varname === name).presentation_rect;
     assert.ok(x + w <= gridX, name);
   }
@@ -503,4 +536,202 @@ test('all controls are left of the pattern and nothing overlaps', () => {
     const overlap = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
     assert.ok(!overlap, `${a.varname} overlaps ${b.varname}`);
   }));
+});
+
+const bitsOf = (...intervals) => Array.from({ length: 12 }, (_, i) => (intervals.includes(i) ? 1 : 0));
+const storedMask = (d) => Array.from({ length: 12 }, (_, i) => d.values.get(`mask_${i}`));
+const CUSTOM = 12;
+
+test('mask keys and "?" are lit toggles that the set does not store', () => {
+  for (const name of [...Array.from({ length: 12 }, (_, i) => `key_${i}`), 'scale_help']) {
+    const box = controls.find((b) => b.varname === name);
+    const valueof = box.saved_attribute_attributes.valueof;
+    assert.ok(box.presentation, name);
+    assert.deepStrictEqual([box.maxclass, box.mode, box.parameter_enable], ['live.text', 1, 1], name);
+    assert.strictEqual(valueof.parameter_invisible, 2, name);
+    assert.ok(!valueof.parameter_initial_enable, `${name}: no output on load`);
+  }
+  for (let i = 0; i < 12; i++) {
+    const stored = controls.find((b) => b.varname === `mask_${i}`);
+    assert.ok(!stored.presentation);
+    assert.strictEqual(stored.saved_attribute_attributes.valueof.parameter_invisible, 1);
+  }
+});
+
+test('choosing a preset fills the mask', () => {
+  const d = openDevice();
+  d.max.sync();
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 3, 5, 7, 10));
+  d.click('gen_scale', 7); // Maj Pent
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 2, 4, 7, 9));
+  assert.deepStrictEqual(storedMask(d), bitsOf(0, 2, 4, 7, 9));
+  d.click('gen_scale', CUSTOM); // выбор Custom маску не меняет
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 2, 4, 7, 9));
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('editing the mask switches the list to Custom and RND/MUTATE follow it', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_scale', 5); // Blues: 0 3 5 6 7 10
+  d.key(6);                // выключить b5
+  d.key(1);                // включить b2
+  assert.strictEqual(d.values.get('gen_scale'), CUSTOM);
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 1, 3, 5, 7, 10));
+  assert.deepStrictEqual(storedMask(d), bitsOf(0, 1, 3, 5, 7, 10));
+  d.click('gen_root', 4);
+  d.click('gen_density', 100);
+  const allowed = scaleOf(4, [0, 1, 3, 5, 7, 10]);
+  for (let run = 0; run < 40; run++) {
+    if (run % 2) d.max.mutate(); else d.max.randomize();
+    assert.ok(notes16(d).every((n) => allowed.has(n)), String(notes16(d)));
+  }
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('with every key off RND still works and plays the tonic', () => {
+  const d = openDevice();
+  d.max.sync();
+  for (const i of [0, 3, 5, 7, 10]) d.key(i);
+  assert.deepStrictEqual(d.mask(), bitsOf());
+  d.click('gen_root', 7);
+  d.max.randomize('density', 1);
+  d.max.mutate('amount', 1);
+  assert.ok(notes16(d).every((n) => n === 7));
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('a saved scale and mask survive loading in any order', () => {
+  let seed = 3;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let run = 0; run < 200; run++) {
+    const first = openDevice();
+    first.max.sync();
+    first.click('gen_scale', run % 13);
+    if (run % 2) { first.key(run % 12); first.key((run * 5) % 12); }
+    const saved = new Map(first.values);
+    const second = openDevice(new Map(saved));
+    // Live восстанавливает параметры в неизвестном порядке, потом идёт sync
+    const order = [...saved.keys()].filter((n) => /^(mask_|gen_)/.test(n))
+      .map((n) => [random(), n]).sort().map(([, n]) => n);
+    order.forEach((name) => second.restore(name));
+    second.max.sync();
+    assert.strictEqual(second.values.get('gen_scale'), saved.get('gen_scale'), `run ${run}`);
+    assert.deepStrictEqual(storedMask(second), storedMask(first), `run ${run}`);
+    assert.deepStrictEqual(second.mask(), first.mask(), `run ${run}`);
+    assert.deepStrictEqual(second.errors, []);
+  }
+});
+
+test('"?" shows mood, description and notes of the scale from the chosen root', () => {
+  const d = openDevice();
+  d.max.sync();
+  assert.strictEqual(d.helpText(), '');
+  d.click('gen_scale', 2); // Phrygian
+  d.toggleHelp();
+  assert.match(d.helpText(), /^C Phrygian - тревожный, восточный/);
+  assert.match(d.helpText(), /Ноты: C Db Eb F G Ab Bb$/);
+  d.click('gen_root', 9);
+  assert.match(d.helpText(), /Ноты: A Bb C D E F G$/);
+  d.click('gen_scale', 5);
+  assert.match(d.helpText(), /^A Blues/);
+  d.key(6);
+  assert.match(d.helpText(), /^A Custom .*Ноты: A C D E G$/);
+  d.toggleHelp();
+  assert.strictEqual(d.helpText(), '');
+  assert.ok(d.view.paint().length > 16, 'bars are back');
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('the pattern cannot be edited through the open help', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.toggleHelp();
+  d.drag(1, 9); // только закрывает подсказку
+  assert.strictEqual(d.values.get('note_1'), 0);
+  d.toggleHelp();
+  d.max.randomize(); // паттерн меняется, подсказка остаётся
+  assert.match(d.helpText(), /Min Pent/);
+  d.toggleHelp();
+  d.max.clear();
+  d.drag(1, 9);
+  assert.strictEqual(d.values.get('note_1'), 8);
+});
+
+test('the help of every scale fits into the pitch lane', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.toggleHelp();
+  for (let scale = 0; scale <= 12; scale++) {
+    for (let root = 0; root < 12; root++) {
+      d.click('gen_scale', scale);
+      d.click('gen_root', root);
+      const lines = d.view.text();
+      assert.ok(lines.length >= 3 && lines.every((l) => l.y <= 56), `scale ${scale}: ${lines.length} lines`);
+      assert.ok(lines.every((l) => l.text.length * 6 <= 532), `scale ${scale}`);
+    }
+  }
+});
+
+test('an older set without a stored mask still gives the preset mask in Custom', () => {
+  const old = openDevice();
+  const saved = new Map(old.values);
+  saved.set('gen_scale', 5); // Blues, а mask_* остались начальными (Min Pent)
+  const d = openDevice(saved);
+  d.max.sync();
+  d.click('gen_scale', CUSTOM);
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 3, 5, 6, 7, 10));
+});
+
+test('the hint title spells the root like the note list', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.toggleHelp();
+  d.click('gen_scale', 1); // Minor
+  d.click('gen_root', 10);
+  assert.match(d.helpText(), /^Bb Minor .*Ноты: Bb C Db Eb F Gb Ab$/);
+});
+
+test('sync leaves the "?" button matching the hint', () => {
+  const d = openDevice();
+  d.help.on = 1; // кнопка осталась зажжённой после перезагрузки скрипта
+  d.max.sync();
+  assert.deepStrictEqual([d.help.on, d.helpText()], [0, '']);
+  d.toggleHelp();
+  d.max.sync();
+  assert.strictEqual(d.help.on, 1);
+  assert.notStrictEqual(d.helpText(), '');
+});
+
+test('"?" closes the hint even if the button sends the same value every click', () => {
+  const d = openDevice();
+  d.max.sync();
+  for (const value of [1, 1, 0, 0]) {
+    const before = d.helpText() !== '';
+    d.max.ui('scale_help', value);
+    assert.strictEqual(d.helpText() !== '', !before);
+    assert.strictEqual(d.help.on, before ? 0 : 1);
+  }
+});
+
+test('a click on the hint closes it and does not edit the note under the mouse', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.toggleHelp();
+  d.drag(3, 9); // нажатие и отпускание на подсказке
+  assert.deepStrictEqual([d.helpText(), d.help.on, d.values.get('note_3')], ['', 0, 0]);
+  d.drag(3, 9); // следующий щелчок уже правит столбик
+  assert.strictEqual(d.values.get('note_3'), 8);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('anything the buttons send while loading is ignored', () => {
+  const d = openDevice();
+  for (let i = 0; i < 12; i++) d.max.ui(`key_${i}`, 0);
+  d.max.ui('scale_help', 0);
+  d.max.sync();
+  assert.deepStrictEqual(d.mask(), bitsOf(0, 3, 5, 7, 10));
+  assert.strictEqual(d.values.get('gen_scale'), 4);
+  assert.strictEqual(d.helpText(), '');
+  assert.deepStrictEqual(d.errors, []);
 });

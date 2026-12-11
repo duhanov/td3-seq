@@ -34,12 +34,17 @@ var Device = (function () {
     slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
   };
   var mutateAmount = 0.2;
+  // Своя маска лада. Хранится в скрытых mask_0..11, а редактируется кнопками
+  // key_0..11, которые не являются параметрами и выводят только по щелчку.
+  var customMask = Pattern.scaleMask('minorPentatonic');
   var DIALS = {
     gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
     gen_octave: 'octaveProb', gen_tie: 'tieProb'
   };
   var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
   var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
+  var helpOpen = false; // открыта ли подсказка по ладу
+  var loaded = false;   // был ли sync: до него щелчков пользователя быть не может
   var quiet = false; // во время sync таблица выдаётся один раз в конце
   var dimmed = [];   // на каких шагах кнопка ACC сейчас затемнена
 
@@ -151,11 +156,21 @@ var Device = (function () {
         throw new Error('root must be 0..11, got ' + value);
       }
       generator.root = value;
+      if (!quiet && helpOpen) showHelp();
       return;
     }
     if (name === 'gen_scale') {
       if (!Pattern.SCALE_NAMES[value]) throw new Error('unknown scale index: ' + value);
       generator.scale = Pattern.SCALE_NAMES[value];
+      // готовый лад заполняет маску (при sync в хранящие объекты не пишем)
+      if (generator.scale !== 'custom') {
+        customMask = Pattern.scaleMask(generator.scale);
+        if (!quiet) storeMask();
+      }
+      if (!quiet) {
+        showKeys();
+        if (helpOpen) showHelp();
+      }
       return;
     }
     if (typeof value !== 'number' || !(value >= 0 && value <= 100)) {
@@ -165,12 +180,81 @@ var Device = (function () {
     else generator[DIALS[name]] = value / 100;
   }
 
+  // Маска, по которой играет генератор: у готового лада своя, у custom - наша.
+  function currentMask() {
+    return generator.scale === 'custom' ? customMask : Pattern.scaleMask(generator.scale);
+  }
+
+  // Подсказка по ладу: рисуется в дорожке PITCH вместо столбиков.
+  function showHelp() {
+    var view = control('pitch');
+    if (!view) return;
+    if (!helpOpen) {
+      view.message('scaleinfo');
+      return;
+    }
+    var scale = Scales.byId(generator.scale);
+    var intervals = [];
+    currentMask().forEach(function (on, i) { if (on) intervals.push(i); });
+    if (!intervals.length) intervals = [0];
+    var notes = Scales.noteNames(generator.root, intervals);
+    // тоника в заголовке пишется так же, как в списке нот (Bb, а не A#)
+    var root = intervals[0] === 0 ? notes[0] : Scales.ROOTS[generator.root];
+    var title = root + ' ' + (scale ? scale.name + ' - ' + scale.mood : 'Custom');
+    var desc = scale ? scale.desc : 'Свой набор нот, его задают кнопки ступеней.';
+    view.message('scaleinfo', title, desc, 'Ноты: ' + notes.join(' '));
+  }
+
+  // Кнопка "?" не параметр: её состояние задаёт скрипт.
+  function setHelp(open) {
+    helpOpen = open;
+    var button = control('scale_help');
+    if (button) button.message('set', open ? 1 : 0);
+    showHelp();
+  }
+
+  function showKeys() {
+    currentMask().forEach(function (on, i) {
+      var key = control('key_' + i);
+      if (key) key.message('set', on ? 1 : 0);
+    });
+  }
+
+  function storeMask() {
+    customMask.forEach(function (on, i) {
+      var stored = control('mask_' + i);
+      if (stored) stored.message('set', on ? 1 : 0);
+    });
+  }
+
+  // "mask_N" - восстановление сохранённого: только запомнить.
+  // "key_N"  - щелчок пользователя: маска становится своей, список - Custom.
+  function applyMask(kind, index, value) {
+    if (!(index >= 0 && index < 12) || (value !== 0 && value !== 1)) {
+      throw new Error('bad mask control: ' + kind + '_' + index + ' ' + value);
+    }
+    if (kind === 'mask') {
+      customMask[index] = value === 1;
+    } else {
+      customMask = currentMask().slice();
+      customMask[index] = value === 1;
+      generator.scale = 'custom';
+      var menu = control('gen_scale');
+      if (menu) menu.message('set', Pattern.SCALE_NAMES.indexOf('custom'));
+      storeMask();
+    }
+    if (!quiet) {
+      showKeys();
+      if (helpOpen) showHelp();
+    }
+  }
+
   // настройки генератора плюс то, что пришло в самой команде
   function generatorOptions(args, extra) {
     var options = pairs(args);
     if (options.random !== undefined) throw new Error('unknown option: random');
     var out = {};
-    [generator, extra || {}, options].forEach(function (source) {
+    [generator, { mask: customMask.slice() }, extra || {}, options].forEach(function (source) {
       Object.keys(source).forEach(function (key) { out[key] = source[key]; });
     });
     return out;
@@ -179,12 +263,24 @@ var Device = (function () {
   // Значение из интерфейса пишется как есть. Все поля независимы, поэтому
   // порядок, в котором Live восстанавливает их из сета, не важен.
   function applyControl(name, value) {
+    // всё, что кнопки пришлют во время загрузки, не должно менять лад
+    if (!loaded && (name === 'scale_help' || name.indexOf('key_') === 0)) return;
+    if (name === 'scale_help') {
+      // любой щелчок переключает: не зависим от того, что именно прислала кнопка
+      setHelp(!helpOpen);
+      return;
+    }
     if (GENERATOR_CONTROLS.indexOf(name) !== -1) {
       applyGenerator(name, value);
       return;
     }
     if (name === 'pattern_length') {
       pattern = Pattern.setLength(pattern, value);
+      return;
+    }
+    var maskMatch = /^(mask|key)_([0-9]+)$/.exec(name);
+    if (maskMatch) {
+      applyMask(maskMatch[1], Number(maskMatch[2]), value);
       return;
     }
     var match = /^([a-z]+)_([0-9]+)$/.exec(name);
@@ -300,6 +396,10 @@ var Device = (function () {
       });
     },
     bars: function (values) {
+      if (values[0] === 'closehelp') { // щелчок по самой подсказке
+        setHelp(false);
+        return;
+      }
       run('bars', function () {
         applyBars(values);
       });
@@ -319,6 +419,7 @@ var Device = (function () {
     // Не bang: он переключает кнопки live.text.
     sync: function () {
       var names = ['pattern_length'].concat(GENERATOR_CONTROLS);
+      for (var k = 0; k < 12; k++) names.push('mask_' + k);
       for (var i = 1; i <= Pattern.MAX_STEPS; i++) {
         FIELDS.forEach(function (field) { names.push(field + '_' + i); });
       }
@@ -328,6 +429,10 @@ var Device = (function () {
         if (obj) obj.message('outputvalue');
       });
       quiet = false;
+      loaded = true;
+      // у готового лада маска всегда его, что бы ни лежало в mask_*
+      // (в сете от прежней версии там начальные значения)
+      if (generator.scale !== 'custom') customMask = Pattern.scaleMask(generator.scale);
       run('sync', function () {
         ['octaves', 'gates'].forEach(function (name) {
           var lane = control(name);
@@ -336,6 +441,8 @@ var Device = (function () {
         showOctaves();
         showGates();
         showAccents();
+        showKeys();
+        setHelp(helpOpen); // кнопка "?" соответствует тому, что показано
       });
     },
     refresh: function () {

@@ -1,5 +1,121 @@
 // Собрано из src/ командой "npm run build". Не редактировать.
 
+// ===== src/scales.js =====
+// Лады: единственный источник интервалов для генератора, маски и списка девайса.
+// id - имя в коде, name - в списке, intervals - полутоны от тоники,
+// mood и desc - для подсказки по кнопке "?".
+//
+// Тексты mood и desc - ЧЕРНОВИК: таблицу владельца ещё не прислали.
+//
+// Порядок менять нельзя: Live-сет хранит номер пункта. Новые лады - в конец, но
+// это сдвинет номер Custom (он идёт после LIST): сеты с Custom надо учесть.
+
+var Scales = (function () {
+  var LIST = [
+    { id: 'chromatic', name: 'Chromatic', intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      mood: 'полный хаос',
+      desc: 'Все двенадцать полутонов: чистый рандом без тональности.' },
+    { id: 'minor', name: 'Minor', intervals: [0, 2, 3, 5, 7, 8, 10],
+      mood: 'тёмный, ровный',
+      desc: 'Натуральный минор: надёжная мрачная основа для большинства линий.' },
+    { id: 'phrygian', name: 'Phrygian', intervals: [0, 1, 3, 5, 7, 8, 10],
+      mood: 'тревожный, восточный',
+      desc: 'Низкая вторая ступень даёт напряжение, типичное для жёсткого эйсида и техно.' },
+    { id: 'harmonicMinor', name: 'Harm Min', intervals: [0, 2, 3, 5, 7, 8, 11],
+      mood: 'драматичный, напряжённый',
+      desc: 'Минор с высокой седьмой ступенью: резкий, тянущий ход к тонике.' },
+    { id: 'minorPentatonic', name: 'Min Pent', intervals: [0, 3, 5, 7, 10],
+      mood: 'простой, безопасный',
+      desc: 'Пять нот без полутонов: почти любой паттерн звучит складно.' },
+    { id: 'blues', name: 'Blues', intervals: [0, 3, 5, 6, 7, 10],
+      mood: 'грязный, тягучий',
+      desc: 'Минорная пентатоника с добавленной пониженной квинтой, хороша со слайдами.' },
+    { id: 'dorian', name: 'Dorian', intervals: [0, 2, 3, 5, 7, 9, 10],
+      mood: 'тёплый, грувовый',
+      desc: 'Минор с высокой шестой ступенью: светлее обычного, хорош для хауса.' },
+    { id: 'majorPent', name: 'Maj Pent', intervals: [0, 2, 4, 7, 9],
+      mood: 'светлый, открытый',
+      desc: 'Мажорная пентатоника: лёгкие и весёлые линии без напряжения.' },
+    { id: 'mixolydian', name: 'Mixolydian', intervals: [0, 2, 4, 5, 7, 9, 10],
+      mood: 'яркий, фанковый',
+      desc: 'Мажор с низкой седьмой ступенью: бодрый звук без приторности.' },
+    { id: 'locrian', name: 'Locrian', intervals: [0, 1, 3, 5, 6, 8, 10],
+      mood: 'мрачный, неустойчивый',
+      desc: 'Низкие вторая и пятая ступени: даже тоника не даёт чувства покоя.' },
+    { id: 'phrygianDominant', name: 'Phryg Dom', intervals: [0, 1, 4, 5, 7, 8, 10],
+      mood: 'испанский, горячий',
+      desc: 'Низкая вторая и большая терция: яркий восточный колорит для гоа и псай.' },
+    { id: 'hungarianMinor', name: 'Hung Min', intervals: [0, 2, 3, 6, 7, 8, 11],
+      mood: 'цыганский, острый',
+      desc: 'Минор с повышенными четвёртой и седьмой: два широких восточных скачка.' }
+  ];
+
+  var LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+  var NATURAL = [0, 2, 4, 5, 7, 9, 11];
+  // на какую букву от тоники приходится полутон, если в ладу не семь нот
+  var DEGREE = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
+  var SHARPS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+  function byId(id) {
+    for (var i = 0; i < LIST.length; i++) {
+      if (LIST[i].id === id) return LIST[i];
+    }
+    return null;
+  }
+
+  // Запись нот от тоники с буквой letter. perIndex - по букве на каждую ноту
+  // (так пишут семиступенные лады), иначе буква по ступени полутона.
+  function spellFrom(letter, root, intervals, perIndex) {
+    var signs = 0;
+    var doubles = 0;
+    var names = intervals.map(function (interval, i) {
+      var at = (letter + (perIndex ? i : DEGREE[interval])) % 7;
+      var shift = ((root + interval - NATURAL[at] + 18) % 12) - 6;
+      signs += Math.abs(shift);
+      if (Math.abs(shift) > 1) doubles++;
+      var sign = shift > 0 ? '#' : 'b';
+      var name = LETTERS[at];
+      for (var k = 0; k < Math.abs(shift); k++) name += sign;
+      return name;
+    });
+    return { names: names, signs: signs, doubles: doubles };
+  }
+
+  // Лучшая из записей C# и Db: меньше двойных знаков, потом меньше знаков,
+  // при равенстве - диез, как в списке Root.
+  function bestSpelling(root, intervals, perIndex) {
+    var best = null;
+    for (var letter = 0; letter < 7; letter++) {
+      var offset = ((root - NATURAL[letter] + 18) % 12) - 6;
+      if (Math.abs(offset) > 1) continue;
+      if (offset !== 0 && NATURAL.indexOf(root) !== -1) continue; // C, а не B#
+      var spelled = spellFrom(letter, root, intervals, perIndex);
+      if (!best || spelled.doubles < best.doubles ||
+          (spelled.doubles === best.doubles && (spelled.signs < best.signs ||
+            (spelled.signs === best.signs && offset > 0)))) {
+        best = spelled;
+      }
+    }
+    return best;
+  }
+
+  // Ноты лада от тоники 0..11: для C Phrygian - C Db Eb F G Ab Bb.
+  // Двойные диезы и бемоли не выводятся: сначала пробуется другая запись.
+  function noteNames(root, intervals) {
+    if (intervals.length !== 12) {
+      if (intervals.length === 7) {
+        var scale = bestSpelling(root, intervals, true);
+        if (!scale.doubles) return scale.names;
+      }
+      var degrees = bestSpelling(root, intervals, false);
+      if (!degrees.doubles) return degrees.names;
+    }
+    return intervals.map(function (i) { return SHARPS[(root + i) % 12]; });
+  }
+
+  return { LIST: LIST, byId: byId, noteNames: noteNames, ROOTS: SHARPS };
+})();
+
 // ===== src/pattern.js =====
 // Модель паттерна TD-3. Все функции чистые: входной паттерн не меняется.
 // ES5 без import/require: файл должен работать в объектах js и v8 внутри Max.
@@ -15,22 +131,17 @@ var Pattern = (function () {
   var MAX_PITCH = 24;  // note 12 + octUp
   var FLAGS = ['octUp', 'octDown', 'accent', 'slide', 'rest', 'tie'];
 
-  // Ступени ладов в полутонах от тоники.
-  var SCALES = {
-    chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    minor: [0, 2, 3, 5, 7, 8, 10],
-    phrygian: [0, 1, 3, 5, 7, 8, 10],
-    harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
-    minorPentatonic: [0, 3, 5, 7, 10],
-    blues: [0, 3, 5, 6, 7, 10],
-    dorian: [0, 2, 3, 5, 7, 9, 10]
-  };
-  var SCALE_NAMES = ['chromatic', 'minor', 'phrygian', 'harmonicMinor',
-    'minorPentatonic', 'blues', 'dorian'];
+  // Лады берутся из Scales (scales.js идёт раньше при сборке).
+  // custom берёт ноты из options.mask.
+  var SCALES = {};
+  Scales.LIST.forEach(function (scale) { SCALES[scale.id] = scale.intervals; });
+  var SCALE_NAMES = Scales.LIST.map(function (scale) { return scale.id; })
+    .concat('custom');
 
   var RANDOM_DEFAULTS = {
     root: 0,              // тоника, 0 = C .. 11 = B
     scale: 'chromatic',   // chromatic - полный рандом, веса ступеней не действуют
+                          // 'custom' - ноты из options.mask
     density: 0.7,         // доля звучащих шагов
     accentProb: 0.25,
     slideProb: 0.2,       // среди шагов, где слайд будет слышен
@@ -265,15 +376,39 @@ var Pattern = (function () {
     return next;
   }
 
+  // Маска лада: 12 значений, полутон от тоники разрешён или нет.
+  function scaleMask(name) {
+    if (!SCALES.hasOwnProperty(name)) throw new Error('unknown scale: ' + name);
+    var mask = [];
+    for (var i = 0; i < 12; i++) mask.push(SCALES[name].indexOf(i) !== -1);
+    return mask;
+  }
+
+  // Разрешённые полутоны от тоники. Пустая маска - остаётся одна тоника.
+  function maskIntervals(mask) {
+    if (!mask || mask.length !== 12) {
+      throw new Error('mask must have 12 values, got ' + mask);
+    }
+    var out = [];
+    for (var i = 0; i < 12; i++) {
+      if (toFlag('mask', mask[i])) out.push(i);
+    }
+    return out.length ? out : [0];
+  }
+
   function generatorSettings(options, extra) {
     checkKeys('randomize', options,
-      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', extra || []));
+      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', 'mask', extra || []));
     var s = {};
     Object.keys(RANDOM_DEFAULTS).forEach(function (key) {
       s[key] = options[key] !== undefined ? options[key] : RANDOM_DEFAULTS[key];
     });
     checkInteger('root', s.root, 0, 11);
-    if (!SCALES.hasOwnProperty(s.scale)) {
+    if (s.scale === 'custom') {
+      s.intervals = maskIntervals(options.mask);
+    } else if (SCALES.hasOwnProperty(s.scale)) {
+      s.intervals = SCALES[s.scale]; // mask при готовом ладе не используется
+    } else {
       throw new Error('scale must be one of ' + SCALE_NAMES.join(', ') + ', got ' + s.scale);
     }
     ['density', 'accentProb', 'slideProb', 'octaveProb', 'tieProb'].forEach(function (key) {
@@ -295,7 +430,7 @@ var Pattern = (function () {
   // Нота 0..12 из лада. Сначала по весам выбирается ступень, потом, если это C,
   // нижняя или верхняя, чтобы две клавиши C не удваивали её вес.
   function pickNote(s) {
-    var intervals = SCALES[s.scale];
+    var intervals = s.intervals;
     var weights = intervals.map(function (interval) {
       if (s.scale === 'chromatic') return 1;
       if (interval === 0) return s.rootWeight;
@@ -456,6 +591,7 @@ var Pattern = (function () {
     mutate: mutate,
     SCALES: SCALES,
     SCALE_NAMES: SCALE_NAMES,
+    scaleMask: scaleMask,
     RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();
@@ -648,12 +784,17 @@ var Device = (function () {
     slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
   };
   var mutateAmount = 0.2;
+  // Своя маска лада. Хранится в скрытых mask_0..11, а редактируется кнопками
+  // key_0..11, которые не являются параметрами и выводят только по щелчку.
+  var customMask = Pattern.scaleMask('minorPentatonic');
   var DIALS = {
     gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
     gen_octave: 'octaveProb', gen_tie: 'tieProb'
   };
   var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
   var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
+  var helpOpen = false; // открыта ли подсказка по ладу
+  var loaded = false;   // был ли sync: до него щелчков пользователя быть не может
   var quiet = false; // во время sync таблица выдаётся один раз в конце
   var dimmed = [];   // на каких шагах кнопка ACC сейчас затемнена
 
@@ -765,11 +906,21 @@ var Device = (function () {
         throw new Error('root must be 0..11, got ' + value);
       }
       generator.root = value;
+      if (!quiet && helpOpen) showHelp();
       return;
     }
     if (name === 'gen_scale') {
       if (!Pattern.SCALE_NAMES[value]) throw new Error('unknown scale index: ' + value);
       generator.scale = Pattern.SCALE_NAMES[value];
+      // готовый лад заполняет маску (при sync в хранящие объекты не пишем)
+      if (generator.scale !== 'custom') {
+        customMask = Pattern.scaleMask(generator.scale);
+        if (!quiet) storeMask();
+      }
+      if (!quiet) {
+        showKeys();
+        if (helpOpen) showHelp();
+      }
       return;
     }
     if (typeof value !== 'number' || !(value >= 0 && value <= 100)) {
@@ -779,12 +930,81 @@ var Device = (function () {
     else generator[DIALS[name]] = value / 100;
   }
 
+  // Маска, по которой играет генератор: у готового лада своя, у custom - наша.
+  function currentMask() {
+    return generator.scale === 'custom' ? customMask : Pattern.scaleMask(generator.scale);
+  }
+
+  // Подсказка по ладу: рисуется в дорожке PITCH вместо столбиков.
+  function showHelp() {
+    var view = control('pitch');
+    if (!view) return;
+    if (!helpOpen) {
+      view.message('scaleinfo');
+      return;
+    }
+    var scale = Scales.byId(generator.scale);
+    var intervals = [];
+    currentMask().forEach(function (on, i) { if (on) intervals.push(i); });
+    if (!intervals.length) intervals = [0];
+    var notes = Scales.noteNames(generator.root, intervals);
+    // тоника в заголовке пишется так же, как в списке нот (Bb, а не A#)
+    var root = intervals[0] === 0 ? notes[0] : Scales.ROOTS[generator.root];
+    var title = root + ' ' + (scale ? scale.name + ' - ' + scale.mood : 'Custom');
+    var desc = scale ? scale.desc : 'Свой набор нот, его задают кнопки ступеней.';
+    view.message('scaleinfo', title, desc, 'Ноты: ' + notes.join(' '));
+  }
+
+  // Кнопка "?" не параметр: её состояние задаёт скрипт.
+  function setHelp(open) {
+    helpOpen = open;
+    var button = control('scale_help');
+    if (button) button.message('set', open ? 1 : 0);
+    showHelp();
+  }
+
+  function showKeys() {
+    currentMask().forEach(function (on, i) {
+      var key = control('key_' + i);
+      if (key) key.message('set', on ? 1 : 0);
+    });
+  }
+
+  function storeMask() {
+    customMask.forEach(function (on, i) {
+      var stored = control('mask_' + i);
+      if (stored) stored.message('set', on ? 1 : 0);
+    });
+  }
+
+  // "mask_N" - восстановление сохранённого: только запомнить.
+  // "key_N"  - щелчок пользователя: маска становится своей, список - Custom.
+  function applyMask(kind, index, value) {
+    if (!(index >= 0 && index < 12) || (value !== 0 && value !== 1)) {
+      throw new Error('bad mask control: ' + kind + '_' + index + ' ' + value);
+    }
+    if (kind === 'mask') {
+      customMask[index] = value === 1;
+    } else {
+      customMask = currentMask().slice();
+      customMask[index] = value === 1;
+      generator.scale = 'custom';
+      var menu = control('gen_scale');
+      if (menu) menu.message('set', Pattern.SCALE_NAMES.indexOf('custom'));
+      storeMask();
+    }
+    if (!quiet) {
+      showKeys();
+      if (helpOpen) showHelp();
+    }
+  }
+
   // настройки генератора плюс то, что пришло в самой команде
   function generatorOptions(args, extra) {
     var options = pairs(args);
     if (options.random !== undefined) throw new Error('unknown option: random');
     var out = {};
-    [generator, extra || {}, options].forEach(function (source) {
+    [generator, { mask: customMask.slice() }, extra || {}, options].forEach(function (source) {
       Object.keys(source).forEach(function (key) { out[key] = source[key]; });
     });
     return out;
@@ -793,12 +1013,24 @@ var Device = (function () {
   // Значение из интерфейса пишется как есть. Все поля независимы, поэтому
   // порядок, в котором Live восстанавливает их из сета, не важен.
   function applyControl(name, value) {
+    // всё, что кнопки пришлют во время загрузки, не должно менять лад
+    if (!loaded && (name === 'scale_help' || name.indexOf('key_') === 0)) return;
+    if (name === 'scale_help') {
+      // любой щелчок переключает: не зависим от того, что именно прислала кнопка
+      setHelp(!helpOpen);
+      return;
+    }
     if (GENERATOR_CONTROLS.indexOf(name) !== -1) {
       applyGenerator(name, value);
       return;
     }
     if (name === 'pattern_length') {
       pattern = Pattern.setLength(pattern, value);
+      return;
+    }
+    var maskMatch = /^(mask|key)_([0-9]+)$/.exec(name);
+    if (maskMatch) {
+      applyMask(maskMatch[1], Number(maskMatch[2]), value);
       return;
     }
     var match = /^([a-z]+)_([0-9]+)$/.exec(name);
@@ -914,6 +1146,10 @@ var Device = (function () {
       });
     },
     bars: function (values) {
+      if (values[0] === 'closehelp') { // щелчок по самой подсказке
+        setHelp(false);
+        return;
+      }
       run('bars', function () {
         applyBars(values);
       });
@@ -933,6 +1169,7 @@ var Device = (function () {
     // Не bang: он переключает кнопки live.text.
     sync: function () {
       var names = ['pattern_length'].concat(GENERATOR_CONTROLS);
+      for (var k = 0; k < 12; k++) names.push('mask_' + k);
       for (var i = 1; i <= Pattern.MAX_STEPS; i++) {
         FIELDS.forEach(function (field) { names.push(field + '_' + i); });
       }
@@ -942,6 +1179,10 @@ var Device = (function () {
         if (obj) obj.message('outputvalue');
       });
       quiet = false;
+      loaded = true;
+      // у готового лада маска всегда его, что бы ни лежало в mask_*
+      // (в сете от прежней версии там начальные значения)
+      if (generator.scale !== 'custom') customMask = Pattern.scaleMask(generator.scale);
       run('sync', function () {
         ['octaves', 'gates'].forEach(function (name) {
           var lane = control(name);
@@ -950,6 +1191,8 @@ var Device = (function () {
         showOctaves();
         showGates();
         showAccents();
+        showKeys();
+        setHelp(helpOpen); // кнопка "?" соответствует тому, что показано
       });
     },
     refresh: function () {

@@ -144,7 +144,7 @@ test('randomize: probabilities 0 and 1', () => {
 });
 
 test('randomize: every note belongs to the scale, in every key', () => {
-  for (const scale of Pattern.SCALE_NAMES) {
+  for (const scale of Object.keys(Pattern.SCALES)) {
     for (let root = 0; root < 12; root++) {
       for (let seed = 0; seed < 20; seed++) {
         const p = Pattern.randomize(Pattern.create(), { scale, root, seed, octaveProb: 0.5 });
@@ -279,7 +279,8 @@ test('randomize rejects bad options', () => {
   const p = Pattern.create();
   for (const bad of [
     { density: 2 }, { accentProb: -1 }, { acentProb: 0.5 }, { root: 12 }, { root: 1.5 },
-    { scale: 'major' }, { scale: 'toString' }, { rootWeight: 0 }, { seed: 1.5 }, { amount: 0.2 },
+    { scale: 'major' }, { scale: 'toString' }, { scale: 'custom' },
+    { scale: 'custom', mask: [1, 1] }, { scale: 'custom', mask: Array(12).fill(2) }, { rootWeight: 0 }, { seed: 1.5 }, { amount: 0.2 },
   ]) {
     assert.throws(() => Pattern.randomize(p, bad), Error, JSON.stringify(bad));
   }
@@ -466,4 +467,64 @@ test('MUTATE never ties the only note to itself and silences the pattern', () =>
   for (let seed = 0; seed < 20000; seed++) {
     assert.ok(events(Pattern.mutate(drone, { amount: 0.01, seed })) > 0, `drone seed ${seed}`);
   }
+});
+
+const maskOf = (...intervals) => Array.from({ length: 12 }, (_, i) => intervals.includes(i));
+const inMask = (note, root, mask) => mask[((note - root) % 12 + 12) % 12];
+
+test('the scale list and the added scales', () => {
+  assert.deepStrictEqual(Pattern.SCALES.majorPent, [0, 2, 4, 7, 9]);
+  assert.deepStrictEqual(Pattern.SCALES.mixolydian, [0, 2, 4, 5, 7, 9, 10]);
+  assert.deepStrictEqual(Pattern.SCALES.locrian, [0, 1, 3, 5, 6, 8, 10]);
+  assert.deepStrictEqual(Pattern.SCALES.phrygianDominant, [0, 1, 4, 5, 7, 8, 10]);
+  assert.deepStrictEqual(Pattern.SCALES.hungarianMinor, [0, 2, 3, 6, 7, 8, 11]);
+  assert.deepStrictEqual(Pattern.SCALE_NAMES, [...Object.keys(Pattern.SCALES), 'custom']);
+  // номера прежних пунктов не должны сдвигаться: сет хранит номер
+  assert.strictEqual(Pattern.SCALE_NAMES.indexOf('dorian'), 6);
+  assert.deepStrictEqual(Pattern.scaleMask('majorPent'), maskOf(0, 2, 4, 7, 9));
+});
+
+test('custom mask: randomize and mutate stay inside any mask, in any key', () => {
+  for (let run = 0; run < 1500; run++) {
+    const bits = 1 + ((run * 2654435761) % 4095); // разные непустые маски
+    const mask = Array.from({ length: 12 }, (_, i) => Boolean((bits >> i) & 1));
+    const options = { scale: 'custom', mask, root: run % 12, octaveProb: 0.4, tieProb: 0.3, slideProb: 0.5 };
+    let p = Pattern.randomize(Pattern.create(), { ...options, seed: run });
+    for (let k = 0; k < 3; k++) {
+      for (const s of p.steps) {
+        assert.ok(inMask(s.note, options.root, mask), `run ${run}: note ${s.note}`);
+      }
+      p = Pattern.mutate(p, { ...options, amount: 0.5, seed: run + k });
+    }
+  }
+});
+
+test('custom mask with one note, also without the tonic', () => {
+  const p = Pattern.randomize(Pattern.create(), { scale: 'custom', mask: maskOf(6), root: 2, seed: 1 });
+  assert.ok(p.steps.every((s) => s.note === 8));
+});
+
+test('empty mask does not fail: only the tonic remains', () => {
+  for (let root = 0; root < 12; root++) {
+    const options = { scale: 'custom', mask: maskOf(), root, density: 1, slideProb: 1, seed: root };
+    const p = Pattern.randomize(Pattern.create(), options);
+    assert.ok(p.steps.every((s) => ((s.note - root) % 12 + 12) % 12 === 0), `root ${root}`);
+    assert.ok(p.steps.some((s) => !s.rest));
+    const q = Pattern.mutate(p, { ...options, amount: 1 });
+    assert.ok(q.steps.every((s) => ((s.note - root) % 12 + 12) % 12 === 0));
+  }
+});
+
+test('custom mask uses the degree weights, tonic most often', () => {
+  const share = shares({ scale: 'custom', mask: maskOf(0, 1, 4, 7, 11), root: 0 });
+  for (const other of [1, 4, 7, 11]) assert.ok(share(0) > share(other));
+  const heavy = shares({ scale: 'custom', mask: maskOf(0, 4), root: 0, otherWeight: 40 });
+  assert.ok(heavy(4) > heavy(0), 'weights stay configurable');
+});
+
+test('a preset ignores the mask argument', () => {
+  const options = { scale: 'majorPent', seed: 5 };
+  assert.deepStrictEqual(
+    Pattern.randomize(Pattern.create(), { ...options, mask: maskOf(1) }),
+    Pattern.randomize(Pattern.create(), options));
 });

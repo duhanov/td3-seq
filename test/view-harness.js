@@ -11,11 +11,17 @@ function openView(source, onOutput) {
   let color;
   let pending;
   let data = [];
+  let texts = [];
   const context = {
     mgraphics: {
       size: [WIDTH, HEIGHT],
       init() {},
       redraw() {},
+      select_font_face() {},
+      set_font_size() {},
+      move_to(x, y) { pending = { x, y }; },
+      show_text(text) { texts.push({ ...pending, text }); },
+      text_measure: (text) => [String(text).length * 6, 11],
       set_source_rgba(...c) { color = c; },
       rectangle(x, y, w, h) { pending = { x, y, w, h }; },
       fill() { rects.push({ ...pending, color }); },
@@ -45,6 +51,12 @@ function openView(source, onOutput) {
     },
     press: (x, y) => view.onclick(x, y, 1),
     move: (x, y, button) => view.ondrag(x, y, button),
+    text() {
+      rects = [];
+      texts = [];
+      view.paint();
+      return texts;
+    },
     paint() {
       rects = [];
       view.paint();

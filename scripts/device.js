@@ -5,18 +5,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const OUT = path.join(__dirname, '..', 'device', 'td3.amxd');
+// названия ладов - из того же файла, что и интервалы
+const Scales = new Function(
+  fs.readFileSync(path.join(__dirname, '..', 'src', 'scales.js'), 'utf8') + '\nreturn Scales;')();
 const STEPS = 16;
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', "C'"];
 const OCTAVES = ['DN', '-', 'UP'];
 const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-// порядок как в Pattern.SCALE_NAMES
-const SCALES = ['Chromatic', 'Minor', 'Phrygian', 'Harm Min', 'Min Pent', 'Blues', 'Dorian'];
+const SCALES = [...Scales.LIST.map((s) => s.name), 'Custom']; // порядок = Pattern.SCALE_NAMES
+// ступени от тоники для кнопок маски
+const DEGREES = ['1', 'b2', '2', 'b3', '3', '4', 'b5', '5', 'b6', '6', 'b7', '7'];
+const DEFAULT_MASK = [0, 3, 5, 7, 10]; // Min Pent
 
 // Раскладка окна девайса (высота у всех девайсов Live 169 px)
-// слева направо: управление, названия рядов, 16 шагов
+// слева направо: тональность и кнопки, ручки, названия рядов, 16 шагов
 const PANEL_X = 4;
 const PANEL_WIDTH = 142;
-const LABEL_X = PANEL_X + PANEL_WIDTH + 4;
+const DIAL_X = PANEL_X + PANEL_WIDTH + 4;
+const LABEL_X = DIAL_X + 2 * 48 + 2;
 const GRID_X = LABEL_X + 40;
 const COLUMN = 34;
 const ROWS = { bars: 0, note: 59, octaves: 74, accent: 103, slide: 118, tie: 133, gates: 149 };
@@ -154,6 +160,14 @@ function buildPatcher() {
     });
   }
 
+  // Кнопка с подсветкой, значение которой в сете не хранится (скрытый параметр).
+  // Без параметра live.text в Live не держит состояние "вкл/выкл".
+  function lamp(name, rect, label) {
+    return control('live.text', name, rect, ['', ''],
+      { parameter_type: 2, parameter_enum: ['off', 'on'], parameter_mmax: 1, parameter_invisible: 2 },
+      { mode: 1, text: label, texton: label });
+  }
+
   // ----- скрипт и таблица шагов -----
   const v8 = object('v8 td3.js', 300, 300, 1, ['', ''], {
     filename: 'td3.js',
@@ -221,7 +235,7 @@ function buildPatcher() {
   }
 
   // CLR в нижней строке, подальше от RND: он стирает всё.
-  const random = button('random', [PANEL_X, 126, 69, 18], 'RND');
+  const random = button('random', [PANEL_X, 70, 69, 18], 'RND');
   const clear = button('clear', [PANEL_X + 94, 150, 48, 16], 'CLR');
   const randomize = message('randomize', 400, 220);
   const clearMessage = message('clear', 480, 220);
@@ -343,18 +357,30 @@ function buildPatcher() {
 
   // ----- панель генератора -----
   toScript(choice('gen_root', [PANEL_X, 2, 40, 15], 'Root', ROOTS, 0), 'gen_root', 2000);
-  toScript(choice('gen_scale', [PANEL_X + 44, 2, 98, 15], 'Scale', SCALES, SCALES.indexOf('Min Pent')),
+  toScript(choice('gen_scale', [PANEL_X + 43, 2, 80, 15], 'Scale', SCALES, SCALES.indexOf('Min Pent')),
     'gen_scale', 2024);
   [
     ['gen_density', 'Density', 'DENS', 70], ['gen_accent', 'Accent', 'ACCENT', 25],
     ['gen_slide', 'Slide', 'SLIDE', 20], ['gen_octave', 'Octave', 'OCTAVE', 20],
     ['gen_tie', 'Tie', 'TIE', 10], ['mut_amount', 'Mut Amt', 'MUTATE', 20],
   ].forEach(([name, long, label, percent], i) => {
-    const rect = [PANEL_X + (i % 3) * 48, 22 + Math.floor(i / 3) * 50, 46, 48];
+    const rect = [DIAL_X + (i % 2) * 48, 6 + Math.floor(i / 2) * 54, 46, 48];
     toScript(dial(name, rect, long, label, percent), name, 2048 + i * 24);
   });
-  const mutate = button('mutate', [PANEL_X + 73, 126, 69, 18], 'MUTATE');
+  // "?" - подсказка по ладу, после загрузки всегда закрыта
+  const help = lamp('scale_help', [PANEL_X + 125, 2, 17, 15], '?');
+  toScript(help, 'scale_help', 2800);
+  const mutate = button('mutate', [PANEL_X + 73, 70, 69, 18], 'MUTATE');
   const mutateMessage = message('mutate', 560, 220);
+  // Маска лада в два ряда. Видимые кнопки показывают и принимают щелчки, сама
+  // маска хранится в скрытых mask_*.
+  DEGREES.forEach((degree, i) => {
+    const key = lamp(`key_${i}`,
+      [PANEL_X + (i % 6) * 24, 24 + Math.floor(i / 6) * 18, 22, 15], degree);
+    toScript(key, `key_${i}`, 2200 + i * 24);
+    const stored = toggle(`mask_${i}`, null, degree, DEFAULT_MASK.includes(i) ? 1 : 0);
+    toScript(stored, `mask_${i}`, 2500 + i * 24);
+  });
   connect(mutate, 0, mutateMessage, 0);
   connect(mutateMessage, 0, v8, 0);
 

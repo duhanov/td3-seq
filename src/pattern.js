@@ -12,22 +12,17 @@ var Pattern = (function () {
   var MAX_PITCH = 24;  // note 12 + octUp
   var FLAGS = ['octUp', 'octDown', 'accent', 'slide', 'rest', 'tie'];
 
-  // Ступени ладов в полутонах от тоники.
-  var SCALES = {
-    chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    minor: [0, 2, 3, 5, 7, 8, 10],
-    phrygian: [0, 1, 3, 5, 7, 8, 10],
-    harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
-    minorPentatonic: [0, 3, 5, 7, 10],
-    blues: [0, 3, 5, 6, 7, 10],
-    dorian: [0, 2, 3, 5, 7, 9, 10]
-  };
-  var SCALE_NAMES = ['chromatic', 'minor', 'phrygian', 'harmonicMinor',
-    'minorPentatonic', 'blues', 'dorian'];
+  // Лады берутся из Scales (scales.js идёт раньше при сборке).
+  // custom берёт ноты из options.mask.
+  var SCALES = {};
+  Scales.LIST.forEach(function (scale) { SCALES[scale.id] = scale.intervals; });
+  var SCALE_NAMES = Scales.LIST.map(function (scale) { return scale.id; })
+    .concat('custom');
 
   var RANDOM_DEFAULTS = {
     root: 0,              // тоника, 0 = C .. 11 = B
     scale: 'chromatic',   // chromatic - полный рандом, веса ступеней не действуют
+                          // 'custom' - ноты из options.mask
     density: 0.7,         // доля звучащих шагов
     accentProb: 0.25,
     slideProb: 0.2,       // среди шагов, где слайд будет слышен
@@ -262,15 +257,39 @@ var Pattern = (function () {
     return next;
   }
 
+  // Маска лада: 12 значений, полутон от тоники разрешён или нет.
+  function scaleMask(name) {
+    if (!SCALES.hasOwnProperty(name)) throw new Error('unknown scale: ' + name);
+    var mask = [];
+    for (var i = 0; i < 12; i++) mask.push(SCALES[name].indexOf(i) !== -1);
+    return mask;
+  }
+
+  // Разрешённые полутоны от тоники. Пустая маска - остаётся одна тоника.
+  function maskIntervals(mask) {
+    if (!mask || mask.length !== 12) {
+      throw new Error('mask must have 12 values, got ' + mask);
+    }
+    var out = [];
+    for (var i = 0; i < 12; i++) {
+      if (toFlag('mask', mask[i])) out.push(i);
+    }
+    return out.length ? out : [0];
+  }
+
   function generatorSettings(options, extra) {
     checkKeys('randomize', options,
-      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', extra || []));
+      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', 'mask', extra || []));
     var s = {};
     Object.keys(RANDOM_DEFAULTS).forEach(function (key) {
       s[key] = options[key] !== undefined ? options[key] : RANDOM_DEFAULTS[key];
     });
     checkInteger('root', s.root, 0, 11);
-    if (!SCALES.hasOwnProperty(s.scale)) {
+    if (s.scale === 'custom') {
+      s.intervals = maskIntervals(options.mask);
+    } else if (SCALES.hasOwnProperty(s.scale)) {
+      s.intervals = SCALES[s.scale]; // mask при готовом ладе не используется
+    } else {
       throw new Error('scale must be one of ' + SCALE_NAMES.join(', ') + ', got ' + s.scale);
     }
     ['density', 'accentProb', 'slideProb', 'octaveProb', 'tieProb'].forEach(function (key) {
@@ -292,7 +311,7 @@ var Pattern = (function () {
   // Нота 0..12 из лада. Сначала по весам выбирается ступень, потом, если это C,
   // нижняя или верхняя, чтобы две клавиши C не удваивали её вес.
   function pickNote(s) {
-    var intervals = SCALES[s.scale];
+    var intervals = s.intervals;
     var weights = intervals.map(function (interval) {
       if (s.scale === 'chromatic') return 1;
       if (interval === 0) return s.rootWeight;
@@ -453,6 +472,7 @@ var Pattern = (function () {
     mutate: mutate,
     SCALES: SCALES,
     SCALE_NAMES: SCALE_NAMES,
+    scaleMask: scaleMask,
     RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();

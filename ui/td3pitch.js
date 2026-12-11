@@ -5,7 +5,10 @@
 // Вход:  "steps <длина>" и по 4 числа на шаг: своя нота, нота на экране, флаги,
 //        номер шага, чья нота сейчас звучит (с нуля, -1 - тишина).
 //        "cursor <шаг 1..16>" - позиция секвенсора, "cursor 0" - убрать.
-// Выход: после правки мышью 16 чисел "своя нота + 1".
+//        "scaleinfo <заголовок> <описание> <ноты>" - подсказка по ладу вместо
+//        столбиков, "scaleinfo" без аргументов - убрать.
+// Выход: после правки мышью 16 чисел "своя нота + 1";
+//        щелчок по открытой подсказке - "closehelp".
 
 mgraphics.init();
 mgraphics.relative_coords = 0;
@@ -41,6 +44,10 @@ var PitchView = (function () {
   }
   var last = null; // предыдущая точка перетаскивания
   var ready = false; // пока не пришли данные, мышь ничего не отправляет
+  var help = null;   // строки подсказки или null
+  var swallow = false; // щелчок закрыл подсказку: до отпускания ничего не править
+  var FONT_SIZE = 11;
+  var LINE = 14;
 
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
@@ -63,10 +70,42 @@ var PitchView = (function () {
     return out.length ? out : [COLORS.normal];
   }
 
+  // перенос по словам под ширину дорожки
+  function wrap(text, width) {
+    var lines = [''];
+    String(text).split(' ').forEach(function (word) {
+      var current = lines[lines.length - 1];
+      var next = current ? current + ' ' + word : word;
+      if (current && mgraphics.text_measure(next)[0] > width) lines.push(word);
+      else lines[lines.length - 1] = next;
+    });
+    return lines;
+  }
+
+  function paintHelp(width, height) {
+    rect(COLORS.background, 0, 0, width, height);
+    mgraphics.select_font_face('Arial');
+    mgraphics.set_font_size(FONT_SIZE);
+    var y = LINE - 2;
+    help.forEach(function (text, k) {
+      var color = k === 0 ? COLORS.sounding : [1, 1, 1, 0.9];
+      wrap(text, width - 12).forEach(function (line) {
+        mgraphics.set_source_rgba(color[0], color[1], color[2], color[3]);
+        mgraphics.move_to(6, y);
+        mgraphics.show_text(line);
+        y += LINE;
+      });
+    });
+  }
+
   function paint() {
     var width = mgraphics.size[0];
     var height = mgraphics.size[1];
     var column = width / STEPS;
+    if (help) {
+      paintHelp(width, height);
+      return;
+    }
     var sounding = cursor >= 0 && cursor < length ? steps[cursor].owner : -1;
     rect(COLORS.background, 0, 0, width, height);
     steps.forEach(function (step, i) {
@@ -129,6 +168,7 @@ var PitchView = (function () {
   // Ведёт линию от предыдущей точки, чтобы быстрая мышь не пропускала шаги.
   // Шаг с tie своей высоты не имеет (locked), его не трогаем.
   function drag(from, to) {
+    if (help) return; // под подсказкой столбики не редактируются
     if (!ready) return; // иначе один щелчок записал бы C во все 16 шагов
     var span = to.step - from.step;
     var count = Math.abs(span);
@@ -152,11 +192,25 @@ var PitchView = (function () {
     paint: paint,
     setData: setData,
     setCursor: setCursor,
+    setHelp: function (lines) {
+      help = lines.length ? lines : null;
+      mgraphics.redraw();
+    },
     press: function (x, y) {
+      swallow = help !== null;
+      if (swallow) {
+        last = null;
+        outlet(0, 'closehelp');
+        return;
+      }
       last = point(x, y);
       drag(last, last);
     },
     move: function (x, y, button) {
+      if (swallow) {
+        if (!button) swallow = false;
+        return;
+      }
       var to = point(x, y);
       drag(last || to, to);
       last = button ? to : null;
@@ -170,6 +224,10 @@ function paint() {
 
 function steps() {
   PitchView.setData(Array.prototype.slice.call(arguments));
+}
+
+function scaleinfo() {
+  PitchView.setHelp(Array.prototype.slice.call(arguments));
 }
 
 function cursor(step) {

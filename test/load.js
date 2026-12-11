@@ -3,11 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const source = ['pattern.js', 'midi.js']
+const source = ['scales.js', 'pattern.js', 'midi.js']
   .map((f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'))
   .join('\n');
 
-const { Pattern, Midi } = new Function(source + '\nreturn { Pattern, Midi };')();
+const { Scales, Pattern, Midi } = new Function(source + '\nreturn { Scales, Pattern, Midi };')();
 
 // Паттерн из списка шагов; длина = числу шагов.
 function patternOf(...steps) {
@@ -23,4 +23,4 @@ function sequence(...values) {
   return () => values[i++ % values.length];
 }
 
-module.exports = { Pattern, Midi, patternOf, sequence };
+module.exports = { Scales, Pattern, Midi, patternOf, sequence };
