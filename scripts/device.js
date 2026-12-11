@@ -9,6 +9,7 @@ const OUT = path.join(__dirname, '..', 'device', 'td3.amxd');
 const Scales = new Function(
   fs.readFileSync(path.join(__dirname, '..', 'src', 'scales.js'), 'utf8') + '\nreturn Scales;')();
 const STEPS = 16;
+const CLOCK_MS = 2; // как часто спрашивать позицию у транспорта
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', "C'"];
 const OCTAVES = ['DN', '-', 'UP'];
 const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -187,10 +188,14 @@ function buildPatcher() {
   connect(config, 0, v8, 0);
 
   // ----- часы -> coll -> MIDI -----
-  const metro = object('metro 16n @quantize 16n @active 1', 20, 220, 2, ['bang']);
+  // Опрос по миллисекундам. metro в долях транспорта планирует тик на позицию в
+  // песне и после прыжка лупа назад может её не дождаться.
+  const metro = object(`metro ${CLOCK_MS}`, 20, 220, 2, ['bang']);
   const transport = object('transport', 20, 260, 2,
     ['int', 'int', 'float', 'float', 'float', '', 'int', 'float', '']);
-  const expr = object('expr (int($f1 + 60) / 120) % $i2 + 1', 20, 300, 2, ['']);
+  const sixteenth = object('expr int($f1 / 120.)', 20, 290, 1, ['']);
+  const newStep = object('change -1', 20, 320, 1, ['', 'int', 'int']);
+  const expr = object('expr $i1 % $i2 + 1', 20, 350, 2, ['']);
   const route = object('route -1', 300, 400, 2, ['', '']);
   const unpack = object('unpack 0 0 0.', 300, 440, 1, ['int', 'int', 'float']);
   const translate = object('translate ticks ms', 380, 480, 1, ['']);
@@ -201,7 +206,9 @@ function buildPatcher() {
   const midiout = object('midiout', 300, 640, 1, []);
 
   connect(metro, 0, transport, 0);
-  connect(transport, 7, expr, 0); // raw ticks
+  connect(transport, 7, sixteenth, 0); // raw ticks
+  connect(sixteenth, 0, newStep, 0);
+  connect(newStep, 0, expr, 0); // дальше только при смене шестнадцатой
   connect(v8, 1, expr, 1); // длина паттерна
   connect(expr, 0, coll, 0);
   connect(coll, 0, route, 0);
@@ -216,14 +223,18 @@ function buildPatcher() {
   connect(midiformat, 0, midiout, 0);
   connect(midiin, 0, midiout, 0);
 
-  // ----- отпустить ноты при остановке -----
+  // ----- пуск и остановка часов -----
   const plugsync = object('plugsync~', 20, 420, 1,
     ['int', 'int', 'int', 'float', 'list', 'float', 'float', 'int', 'int']);
   const change = object('change', 20, 460, 1, ['', 'int', 'int']);
   const sel = object('sel 0', 20, 500, 2, ['bang', '']);
   const stop = message('stop', 20, 540);
+  const forget = message('set -1', 80, 500); // чтобы после Play сыграл и тот же шаг
   connect(plugsync, 0, change, 0);
+  connect(change, 0, metro, 0);
   connect(change, 0, sel, 0);
+  connect(sel, 0, forget, 0);
+  connect(forget, 0, newStep, 0);
   connect(sel, 0, stop, 0);
   connect(stop, 0, makenote, 0);
 

@@ -234,7 +234,7 @@ test('unknown control or bad value is reported', () => {
 test('the message boxes in the patch are accepted by the script', () => {
   const d = openDevice();
   for (const box of boxes.values()) {
-    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset', 'cursor 0'].includes(box.text)) continue;
+    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset', 'cursor 0', 'set -1'].includes(box.text)) continue;
     const [selector, ...args] = box.text.split(' ');
     d.max[selector](...args.map((a) => (Number.isNaN(Number(a)) ? a : Number(a))));
   }
@@ -255,9 +255,33 @@ test('mouse edits of every lane are wired to the script', () => {
   }
 });
 
+test('the clock polls in milliseconds so a loop jump cannot strand it', () => {
+  const all = [...boxes.values()];
+  const find = (text) => all.find((b) => b.text === text);
+  const metro = all.find((b) => (b.text || '').startsWith('metro'));
+  assert.match(metro.text, /^metro \d+$/); // без долей транспорта и @quantize
+  const feeds = (from, to) => targets(find(from).id).some((t) => t.box === find(to));
+  assert.ok(feeds(metro.text, 'transport'));
+  assert.ok(targets(find('transport').id, 7).some((t) => t.box === find('expr int($f1 / 120.)')));
+  assert.ok(feeds('expr int($f1 / 120.)', 'change -1'));
+  // фильтр стоит до деления на длину: иначе паттерн из 1 шага сыграл бы один раз
+  assert.ok(feeds('change -1', 'expr $i1 % $i2 + 1'));
+});
+
+test('Play starts the clock, Stop halts it and forgets the last step', () => {
+  const all = [...boxes.values()];
+  const find = (text) => all.find((b) => b.text === text);
+  const metro = all.find((b) => (b.text || '').startsWith('metro'));
+  const feeds = (a, b) => targets(a.id).some((t) => t.box === b);
+  assert.ok(feeds(find('plugsync~'), find('change')));
+  assert.ok(feeds(find('change'), metro));
+  assert.ok(feeds(find('sel 0'), find('set -1')));
+  assert.ok(feeds(find('set -1'), find('change -1')));
+});
+
 test('the clock marks the position on every lane and Stop clears it', () => {
   const find = (text) => [...boxes.values()].find((b) => b.text === text);
-  const expr = [...boxes.values()].find((b) => (b.text || '').startsWith('expr '));
+  const expr = [...boxes.values()].find((b) => b.text === 'expr $i1 % $i2 + 1');
   const pitch = [...boxes.values()].find((b) => b.varname === 'pitch');
   for (const text of ['prepend set', 'prepend cursor']) {
     assert.ok(targets(expr.id).some((t) => t.box === find(text)), text);
