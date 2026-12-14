@@ -8,11 +8,14 @@ const OUT = path.join(__dirname, '..', 'device', 'td3.amxd');
 // названия ладов - из того же файла, что и интервалы
 const Scales = new Function(
   fs.readFileSync(path.join(__dirname, '..', 'src', 'scales.js'), 'utf8') + '\nreturn Scales;')();
+const Rhythms = new Function(
+  fs.readFileSync(path.join(__dirname, '..', 'src', 'rhythms.js'), 'utf8') + '\nreturn Rhythms;')();
 const STEPS = 16;
 const CLOCK_MS = 2; // как часто спрашивать позицию у транспорта
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', "C'"];
 const OCTAVES = ['DN', '-', 'UP'];
 const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const RHYTHMS = Rhythms.LIST.map((r) => r.name); // порядок = Pattern.RHYTHM_NAMES
 const SCALES = [...Scales.LIST.map((s) => s.name), 'Custom']; // порядок = Pattern.SCALE_NAMES
 // ступени от тоники для кнопок маски
 const DEGREES = ['1', 'b2', '2', 'b3', '3', '4', 'b5', '5', 'b6', '6', 'b7', '7'];
@@ -246,7 +249,7 @@ function buildPatcher() {
   }
 
   // CLR в нижней строке, подальше от RND: он стирает всё.
-  const random = button('random', [PANEL_X, 70, 69, 18], 'RND');
+  const random = button('random', [PANEL_X, 90, 69, 18], 'RND');
   const clear = button('clear', [PANEL_X + 94, 150, 48, 16], 'CLR');
   const randomize = message('randomize', 400, 220);
   const clearMessage = message('clear', 480, 220);
@@ -367,9 +370,13 @@ function buildPatcher() {
   }
 
   // ----- панель генератора -----
-  toScript(choice('gen_root', [PANEL_X, 2, 40, 15], 'Root', ROOTS, 0), 'gen_root', 2000);
-  toScript(choice('gen_scale', [PANEL_X + 43, 2, 80, 15], 'Scale', SCALES, SCALES.indexOf('Min Pent')),
+  comment('ROOT', [PANEL_X, 0, 40, 14]);
+  comment('SCALE', [PANEL_X + 43, 0, 80, 14]);
+  toScript(choice('gen_root', [PANEL_X, 14, 40, 15], 'Root', ROOTS, 0), 'gen_root', 2000);
+  toScript(choice('gen_scale', [PANEL_X + 43, 14, 80, 15], 'Scale', SCALES, SCALES.indexOf('Min Pent')),
     'gen_scale', 2024);
+  comment('RHYTHM', [PANEL_X, 67, 48, 18]);
+  toScript(choice('gen_rhythm', [PANEL_X + 48, 68, 94, 15], 'Rhythm', RHYTHMS, 0), 'gen_rhythm', 2030);
   [
     ['gen_density', 'Density', 'DENS', 70], ['gen_accent', 'Accent', 'ACCENT', 25],
     ['gen_slide', 'Slide', 'SLIDE', 20], ['gen_octave', 'Octave', 'OCTAVE', 20],
@@ -379,15 +386,15 @@ function buildPatcher() {
     toScript(dial(name, rect, long, label, percent), name, 2048 + i * 24);
   });
   // "?" - подсказка по ладу, после загрузки всегда закрыта
-  const help = lamp('scale_help', [PANEL_X + 125, 2, 17, 15], '?');
+  const help = lamp('scale_help', [PANEL_X + 125, 14, 17, 15], '?');
   toScript(help, 'scale_help', 2800);
-  const mutate = button('mutate', [PANEL_X + 73, 70, 69, 18], 'MUTATE');
+  const mutate = button('mutate', [PANEL_X + 73, 90, 69, 18], 'MUTATE');
   const mutateMessage = message('mutate', 560, 220);
   // Маска лада в два ряда. Видимые кнопки показывают и принимают щелчки, сама
   // маска хранится в скрытых mask_*.
   DEGREES.forEach((degree, i) => {
     const key = lamp(`key_${i}`,
-      [PANEL_X + (i % 6) * 24, 24 + Math.floor(i / 6) * 18, 22, 15], degree);
+      [PANEL_X + (i % 6) * 24, 32 + Math.floor(i / 6) * 18, 22, 15], degree);
     toScript(key, `key_${i}`, 2200 + i * 24);
     const stored = toggle(`mask_${i}`, null, degree, DEFAULT_MASK.includes(i) ? 1 : 0);
     toScript(stored, `mask_${i}`, 2500 + i * 24);

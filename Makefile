@@ -21,7 +21,7 @@ device:
 	node scripts/device.js
 
 # Пересоздаётся, только если генератор или список ладов новее: сохранённое из Max не затирается.
-device/td3.amxd: scripts/device.js src/scales.js
+device/td3.amxd: scripts/device.js src/scales.js src/rhythms.js
 	node scripts/device.js
 
 all: test build device/td3.amxd

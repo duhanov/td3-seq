@@ -116,6 +116,100 @@ var Scales = (function () {
   return { LIST: LIST, byId: byId, noteNames: noteNames, ROOTS: SHARPS };
 })();
 
+// ===== src/rhythms.js =====
+// Ритмические шаблоны для генератора. Шаблон не ставит ноты жёстко, а даёт
+// каждому шагу вес: Density решает, сколько шагов зазвучит, а вес - какие.
+// Порядок списка менять нельзя: в сете хранится номер пункта.
+// Состав шагов (core/support) - черновик, подбирается на слух.
+var Rhythms = (function () {
+  // core - опорные шаги (вес 1), support - второстепенные (вес support),
+  // остальные получают вес ghost. Шаги считаются с 0.
+  var LIST = [
+    { id: 'random', name: 'Random',
+      desc: 'Без структуры: каждый шаг решается независимо.' },
+    { id: 'offbeat', name: 'Offbeat',
+      desc: 'Ноты на офф-долях 3, 7, 11, 15: басс между ударами кика.',
+      core: [2, 6, 10, 14], support: [3, 7, 11, 15] },
+    { id: 'rolling', name: 'Rolling',
+      desc: 'Катящиеся шестнадцатые, сильные доли чуть важнее.',
+      all: { downbeat: 1, eighth: 0.9, sixteenth: 0.75 } },
+    { id: 'tresillo', name: 'Tresillo',
+      desc: 'Синкопа 3+3+3+3+2+2: шаги 1, 4, 7, 10, 13, 15.',
+      core: [0, 3, 6, 9, 12, 14], support: [8, 10, 15] },
+    { id: 'charleston', name: 'Charleston',
+      desc: 'Разреженно: первая доля и "и" второй, с воздухом.',
+      core: [0, 6], support: [8, 14] },
+    { id: 'downbeat', name: 'Downbeat',
+      desc: 'Четыре удара на доли 1, 5, 9, 13: корни под кик.',
+      core: [0, 4, 8, 12], support: [2, 6, 10, 14] },
+    { id: 'euclid', name: 'Euclid',
+      desc: 'Равномерно распределённые удары; их число задаёт Density.' }
+  ];
+  var IDS = LIST.map(function (r) { return r.id; });
+
+  function byId(id) {
+    for (var i = 0; i < LIST.length; i++) if (LIST[i].id === id) return LIST[i];
+    throw new Error('rhythm must be one of ' + IDS.join(', ') + ', got ' + id);
+  }
+
+  function has(list, i) {
+    return list.indexOf(i) !== -1;
+  }
+
+  // Веса шагов 0..length-1 или null для random (веса не нужны).
+  // options: support, ghost (веса), rotation и hits (только для euclid).
+  function weights(id, length, options) {
+    var r = byId(id);
+    if (id === 'random') return null;
+    var out = [];
+    var i;
+    if (id === 'euclid') {
+      var hits = Math.max(0, Math.min(length, options.hits));
+      for (i = 0; i < length; i++) {
+        // равномерное распределение: удар, когда i*k mod n < k, со сдвигом
+        var at = ((i - options.rotation) % length + length) % length;
+        out.push((at * hits) % length < hits ? 1 : 0);
+      }
+      return out;
+    }
+    for (i = 0; i < length; i++) {
+      var s = i % 16;
+      if (r.all) {
+        out.push(s % 4 === 0 ? r.all.downbeat : (s % 4 === 2 ? r.all.eighth : r.all.sixteenth));
+      } else if (has(r.core, s)) {
+        out.push(1);
+      } else if (has(r.support, s)) {
+        out.push(options.support);
+      } else {
+        out.push(options.ghost);
+      }
+    }
+    return out;
+  }
+
+  // Вероятности шагов так, чтобы в среднем звучало target шагов: p = min(1, c*w),
+  // c подбирается делением пополам. Нулевой вес остаётся нулём.
+  function probabilities(w, target) {
+    var capacity = w.filter(function (x) { return x > 0; }).length;
+    function sum(c) {
+      return w.reduce(function (a, x) { return a + Math.min(1, c * x); }, 0);
+    }
+    if (target >= capacity) {
+      return w.map(function (x) { return x > 0 ? 1 : 0; });
+    }
+    var lo = 0;
+    var hi = 1;
+    while (sum(hi) < target && hi < 1e9) hi *= 2;
+    for (var k = 0; k < 60; k++) {
+      var mid = (lo + hi) / 2;
+      if (sum(mid) < target) lo = mid; else hi = mid;
+    }
+    return w.map(function (x) { return Math.min(1, hi * x); });
+  }
+
+  return { LIST: LIST, IDS: IDS, byId: byId, weights: weights, probabilities: probabilities };
+})();
+
 // ===== src/pattern.js =====
 // Модель паттерна TD-3. Все функции чистые: входной паттерн не меняется.
 // ES5 без import/require: файл должен работать в объектах js и v8 внутри Max.
@@ -150,7 +244,12 @@ var Pattern = (function () {
     rootWeight: 4,        // веса ступеней: тоника, квинта, малая терция, прочие
     fifthWeight: 2.5,
     minorThirdWeight: 2,
-    otherWeight: 0.8
+    otherWeight: 0.8,
+    rhythm: 'random',     // шаблон ритма, см. Rhythms.IDS; random - без структуры
+    rhythmRotation: 0,    // сдвиг рисунка euclid, 0..length-1
+    rhythmSupport: 0.35,  // вес второстепенных шагов шаблона
+    rhythmGhost: 0.1,     // вес остальных шагов шаблона
+    offbeatAccentBoost: 1.5 // во сколько раз чаще акцент на "и" (только при rhythm не random)
   };
   var MUTATE_AMOUNT = 0.2; // какую долю шагов меняет mutate
 
@@ -421,6 +520,17 @@ var Pattern = (function () {
         throw new Error(key + ' must be a number above 0, got ' + s[key]);
       }
     });
+    Rhythms.byId(s.rhythm); // бросает на неизвестный шаблон
+    checkInteger('rhythmRotation', s.rhythmRotation, 0, MAX_STEPS - 1);
+    ['rhythmSupport', 'rhythmGhost'].forEach(function (key) {
+      if (typeof s[key] !== 'number' || !(s[key] >= 0 && s[key] <= 1)) {
+        throw new Error(key + ' must be 0..1, got ' + s[key]);
+      }
+    });
+    if (typeof s.offbeatAccentBoost !== 'number' || !(s.offbeatAccentBoost >= 0)
+      || !isFinite(s.offbeatAccentBoost)) {
+      throw new Error('offbeatAccentBoost must be a number from 0, got ' + s.offbeatAccentBoost);
+    }
     if (options.seed !== undefined) checkAnyInteger('seed', options.seed);
     s.random = options.seed !== undefined ? seededRandom(options.seed)
       : (options.random || Math.random);
@@ -450,16 +560,31 @@ var Pattern = (function () {
     return note === 0 && high ? MAX_NOTE : note;
   }
 
+  // Вероятность звучания каждого шага для паттерна длиной length: null, если
+  // шаблон random (тогда везде просто density).
+  function soundingChances(s, length) {
+    var w = Rhythms.weights(s.rhythm, length, {
+      support: s.rhythmSupport, ghost: s.rhythmGhost,
+      rotation: s.rhythmRotation, hits: Math.round(s.density * length)
+    });
+    if (!w) return null;
+    // euclid задаёт число ударов сам, поэтому цель - ровно столько шагов
+    return Rhythms.probabilities(w, s.rhythm === 'euclid'
+      ? Math.round(s.density * length) : s.density * length);
+  }
+
   // Один новый шаг. previous - шаг перед ним или null; tie копирует его высоту.
   // Число вызовов random постоянно, поэтому seed воспроизводим.
-  function randomStep(s, previous) {
+  function randomStep(s, previous, index, chances) {
     var step = emptyStep();
     step.note = pickNote(s);
     var octave = s.random();
     step.octUp = octave < s.octaveProb / 2;
     step.octDown = !step.octUp && octave < s.octaveProb;
-    step.accent = s.random() < s.accentProb;
-    step.rest = !(s.random() < s.density);
+    var accentProb = s.accentProb;
+    if (chances && index % 4 === 2) accentProb = Math.min(1, accentProb * s.offbeatAccentBoost);
+    step.accent = s.random() < accentProb;
+    step.rest = !(s.random() < (chances ? chances[index] : s.density));
     var tie = s.random() < s.tieProb;
     if (tie && !step.rest && previous && !previous.rest) {
       step.tie = true;
@@ -524,8 +649,9 @@ var Pattern = (function () {
     var s = generatorSettings(options || {});
     var out = copy(pattern);
     var i;
+    var chances = soundingChances(s, out.length);
     for (i = 0; i < out.length; i++) {
-      out.steps[i] = randomStep(s, i > 0 ? out.steps[i - 1] : null);
+      out.steps[i] = randomStep(s, i > 0 ? out.steps[i - 1] : null, i, chances);
     }
     // слайды вторым проходом: нужно знать соседнюю ноту
     for (i = 0; i < out.length; i++) {
@@ -547,6 +673,7 @@ var Pattern = (function () {
     var s = generatorSettings(options, ['amount']);
     var out = copy(pattern);
     var length = out.length;
+    var chances = soundingChances(s, length);
     var count = amount > 0 ? Math.max(1, Math.round(amount * length)) : 0;
     var free = [];
     var i;
@@ -561,7 +688,7 @@ var Pattern = (function () {
       var previous = at > 0 ? headOf(out, at - 1) : null;
       // по кругу можно дойти до самого заменяемого шага: он не источник для tie
       if (previous === out.steps[at]) previous = null;
-      var step = randomStep(s, previous);
+      var step = randomStep(s, previous, at, chances);
       // не обрывать связку, идущую дальше, в том числе через конец паттерна
       if (length > 1 && isHeld(out.steps[(at + 1) % length])) step.rest = false;
       out.steps[at] = step;
@@ -592,6 +719,7 @@ var Pattern = (function () {
     SCALES: SCALES,
     SCALE_NAMES: SCALE_NAMES,
     scaleMask: scaleMask,
+    RHYTHM_NAMES: Rhythms.IDS,
     RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();
@@ -781,7 +909,7 @@ var Device = (function () {
   // настройки генератора: значения ручек и списков; веса - через config
   var generator = {
     root: 0, scale: 'minorPentatonic', density: 0.7, accentProb: 0.25,
-    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
+    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1, rhythm: 'random'
   };
   var mutateAmount = 0.2;
   // Своя маска лада. Хранится в скрытых mask_0..11, а редактируется кнопками
@@ -791,8 +919,9 @@ var Device = (function () {
     gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
     gen_octave: 'octaveProb', gen_tie: 'tieProb'
   };
-  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
-  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
+  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight',
+    'rhythmRotation', 'rhythmSupport', 'rhythmGhost', 'offbeatAccentBoost'];
+  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'gen_rhythm', 'mut_amount'].concat(Object.keys(DIALS));
   var helpOpen = false; // открыта ли подсказка по ладу
   var loaded = false;   // был ли sync: до него щелчков пользователя быть не может
   var quiet = false; // во время sync таблица выдаётся один раз в конце
@@ -907,6 +1036,11 @@ var Device = (function () {
       }
       generator.root = value;
       if (!quiet && helpOpen) showHelp();
+      return;
+    }
+    if (name === 'gen_rhythm') {
+      if (!Pattern.RHYTHM_NAMES[value]) throw new Error('unknown rhythm index: ' + value);
+      generator.rhythm = Pattern.RHYTHM_NAMES[value];
       return;
     }
     if (name === 'gen_scale') {

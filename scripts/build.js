@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const ORDER = ['scales.js', 'pattern.js', 'midi.js', 'td3sysex.js', 'max.js'];
+const ORDER = ['scales.js', 'rhythms.js', 'pattern.js', 'midi.js', 'td3sysex.js', 'max.js'];
 const SRC = path.join(__dirname, '..', 'src');
 const OUT = path.join(__dirname, '..', 'device', 'td3.js');
 // скрипт дорожки PITCH грузит отдельный объект v8ui, поэтому он не склеивается

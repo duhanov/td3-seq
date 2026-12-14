@@ -31,7 +31,12 @@ var Pattern = (function () {
     rootWeight: 4,        // веса ступеней: тоника, квинта, малая терция, прочие
     fifthWeight: 2.5,
     minorThirdWeight: 2,
-    otherWeight: 0.8
+    otherWeight: 0.8,
+    rhythm: 'random',     // шаблон ритма, см. Rhythms.IDS; random - без структуры
+    rhythmRotation: 0,    // сдвиг рисунка euclid, 0..length-1
+    rhythmSupport: 0.35,  // вес второстепенных шагов шаблона
+    rhythmGhost: 0.1,     // вес остальных шагов шаблона
+    offbeatAccentBoost: 1.5 // во сколько раз чаще акцент на "и" (только при rhythm не random)
   };
   var MUTATE_AMOUNT = 0.2; // какую долю шагов меняет mutate
 
@@ -302,6 +307,17 @@ var Pattern = (function () {
         throw new Error(key + ' must be a number above 0, got ' + s[key]);
       }
     });
+    Rhythms.byId(s.rhythm); // бросает на неизвестный шаблон
+    checkInteger('rhythmRotation', s.rhythmRotation, 0, MAX_STEPS - 1);
+    ['rhythmSupport', 'rhythmGhost'].forEach(function (key) {
+      if (typeof s[key] !== 'number' || !(s[key] >= 0 && s[key] <= 1)) {
+        throw new Error(key + ' must be 0..1, got ' + s[key]);
+      }
+    });
+    if (typeof s.offbeatAccentBoost !== 'number' || !(s.offbeatAccentBoost >= 0)
+      || !isFinite(s.offbeatAccentBoost)) {
+      throw new Error('offbeatAccentBoost must be a number from 0, got ' + s.offbeatAccentBoost);
+    }
     if (options.seed !== undefined) checkAnyInteger('seed', options.seed);
     s.random = options.seed !== undefined ? seededRandom(options.seed)
       : (options.random || Math.random);
@@ -331,16 +347,31 @@ var Pattern = (function () {
     return note === 0 && high ? MAX_NOTE : note;
   }
 
+  // Вероятность звучания каждого шага для паттерна длиной length: null, если
+  // шаблон random (тогда везде просто density).
+  function soundingChances(s, length) {
+    var w = Rhythms.weights(s.rhythm, length, {
+      support: s.rhythmSupport, ghost: s.rhythmGhost,
+      rotation: s.rhythmRotation, hits: Math.round(s.density * length)
+    });
+    if (!w) return null;
+    // euclid задаёт число ударов сам, поэтому цель - ровно столько шагов
+    return Rhythms.probabilities(w, s.rhythm === 'euclid'
+      ? Math.round(s.density * length) : s.density * length);
+  }
+
   // Один новый шаг. previous - шаг перед ним или null; tie копирует его высоту.
   // Число вызовов random постоянно, поэтому seed воспроизводим.
-  function randomStep(s, previous) {
+  function randomStep(s, previous, index, chances) {
     var step = emptyStep();
     step.note = pickNote(s);
     var octave = s.random();
     step.octUp = octave < s.octaveProb / 2;
     step.octDown = !step.octUp && octave < s.octaveProb;
-    step.accent = s.random() < s.accentProb;
-    step.rest = !(s.random() < s.density);
+    var accentProb = s.accentProb;
+    if (chances && index % 4 === 2) accentProb = Math.min(1, accentProb * s.offbeatAccentBoost);
+    step.accent = s.random() < accentProb;
+    step.rest = !(s.random() < (chances ? chances[index] : s.density));
     var tie = s.random() < s.tieProb;
     if (tie && !step.rest && previous && !previous.rest) {
       step.tie = true;
@@ -405,8 +436,9 @@ var Pattern = (function () {
     var s = generatorSettings(options || {});
     var out = copy(pattern);
     var i;
+    var chances = soundingChances(s, out.length);
     for (i = 0; i < out.length; i++) {
-      out.steps[i] = randomStep(s, i > 0 ? out.steps[i - 1] : null);
+      out.steps[i] = randomStep(s, i > 0 ? out.steps[i - 1] : null, i, chances);
     }
     // слайды вторым проходом: нужно знать соседнюю ноту
     for (i = 0; i < out.length; i++) {
@@ -428,6 +460,7 @@ var Pattern = (function () {
     var s = generatorSettings(options, ['amount']);
     var out = copy(pattern);
     var length = out.length;
+    var chances = soundingChances(s, length);
     var count = amount > 0 ? Math.max(1, Math.round(amount * length)) : 0;
     var free = [];
     var i;
@@ -442,7 +475,7 @@ var Pattern = (function () {
       var previous = at > 0 ? headOf(out, at - 1) : null;
       // по кругу можно дойти до самого заменяемого шага: он не источник для tie
       if (previous === out.steps[at]) previous = null;
-      var step = randomStep(s, previous);
+      var step = randomStep(s, previous, at, chances);
       // не обрывать связку, идущую дальше, в том числе через конец паттерна
       if (length > 1 && isHeld(out.steps[(at + 1) % length])) step.rest = false;
       out.steps[at] = step;
@@ -473,6 +506,7 @@ var Pattern = (function () {
     SCALES: SCALES,
     SCALE_NAMES: SCALE_NAMES,
     scaleMask: scaleMask,
+    RHYTHM_NAMES: Rhythms.IDS,
     RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();

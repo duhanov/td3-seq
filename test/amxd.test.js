@@ -146,7 +146,7 @@ test('names are unique, 97 stored controls, UI fits the device view', () => {
   const names = controls.map((b) => b.varname);
   assert.strictEqual(new Set(names).size, names.length);
   assert.strictEqual(stored.length, 16 * 6 + 1 + 12);
-  assert.strictEqual(generatorControls.length, 8);
+  assert.strictEqual(generatorControls.length, 9);
   assert.strictEqual(Object.keys(patcher.parameters).length, controls.length);
   for (const box of boxes.values()) {
     if (!box.presentation) continue;
@@ -757,5 +757,52 @@ test('anything the buttons send while loading is ignored', () => {
   assert.deepStrictEqual(d.mask(), bitsOf(0, 3, 5, 7, 10));
   assert.strictEqual(d.values.get('gen_scale'), 4);
   assert.strictEqual(d.helpText(), '');
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('Rhythm sits under the scale keys and RND / MUTATE follow it', () => {
+  const rect = (name) => controls.find((b) => b.varname === name).presentation_rect;
+  assert.ok(rect('gen_rhythm')[1] >= rect('key_11')[1] + rect('key_11')[3]);
+  assert.ok(rect('random')[1] >= rect('gen_rhythm')[1] + rect('gen_rhythm')[3]);
+  const items = controls.find((b) => b.varname === 'gen_rhythm').saved_attribute_attributes.valueof.parameter_enum;
+  assert.strictEqual(items.length, 7);
+  assert.strictEqual(items[1], 'Offbeat');
+});
+
+test('RND with Euclid puts the hits where the rhythm says; the choice is saved', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_rhythm', 6);   // Euclid
+  d.click('gen_density', 25); // 4 удара
+  for (let run = 0; run < 10; run++) {
+    d.max.randomize();
+    const hits = Array.from({ length: 16 }, (_, i) => i + 1).filter((i) => d.values.get(`rest_${i}`) === 0);
+    assert.deepStrictEqual(hits, [1, 5, 9, 13]);
+  }
+  d.click('gen_rhythm', 1);   // Offbeat
+  d.click('gen_density', 40);
+  d.max.randomize();
+  for (const i of [3, 7, 11, 15]) assert.strictEqual(d.values.get(`rest_${i}`), 0, `step ${i}`);
+  const second = openDevice(new Map(d.values));
+  second.restore('gen_rhythm');
+  second.max.sync();
+  second.click('gen_density', 40);
+  second.max.randomize();
+  for (const i of [3, 7, 11, 15]) assert.strictEqual(second.values.get(`rest_${i}`), 0, `restored ${i}`);
+  assert.deepStrictEqual([d.errors, second.errors], [[], []]);
+});
+
+test('an unknown rhythm index is reported, the rhythm weights can be set by config', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_rhythm', 99);
+  assert.strictEqual(d.errors.length, 1);
+  d.errors.length = 0;
+  d.click('gen_rhythm', 6);
+  d.max.config('rhythmRotation', 1);
+  d.click('gen_density', 25);
+  d.max.randomize();
+  const hits = Array.from({ length: 16 }, (_, i) => i + 1).filter((i) => d.values.get(`rest_${i}`) === 0);
+  assert.deepStrictEqual(hits, [2, 6, 10, 14]);
   assert.deepStrictEqual(d.errors, []);
 });

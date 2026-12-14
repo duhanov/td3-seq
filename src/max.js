@@ -31,7 +31,7 @@ var Device = (function () {
   // настройки генератора: значения ручек и списков; веса - через config
   var generator = {
     root: 0, scale: 'minorPentatonic', density: 0.7, accentProb: 0.25,
-    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1
+    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1, rhythm: 'random'
   };
   var mutateAmount = 0.2;
   // Своя маска лада. Хранится в скрытых mask_0..11, а редактируется кнопками
@@ -41,8 +41,9 @@ var Device = (function () {
     gen_density: 'density', gen_accent: 'accentProb', gen_slide: 'slideProb',
     gen_octave: 'octaveProb', gen_tie: 'tieProb'
   };
-  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight'];
-  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'mut_amount'].concat(Object.keys(DIALS));
+  var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight',
+    'rhythmRotation', 'rhythmSupport', 'rhythmGhost', 'offbeatAccentBoost'];
+  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'gen_rhythm', 'mut_amount'].concat(Object.keys(DIALS));
   var helpOpen = false; // открыта ли подсказка по ладу
   var loaded = false;   // был ли sync: до него щелчков пользователя быть не может
   var quiet = false; // во время sync таблица выдаётся один раз в конце
@@ -157,6 +158,11 @@ var Device = (function () {
       }
       generator.root = value;
       if (!quiet && helpOpen) showHelp();
+      return;
+    }
+    if (name === 'gen_rhythm') {
+      if (!Pattern.RHYTHM_NAMES[value]) throw new Error('unknown rhythm index: ' + value);
+      generator.rhythm = Pattern.RHYTHM_NAMES[value];
       return;
     }
     if (name === 'gen_scale') {
