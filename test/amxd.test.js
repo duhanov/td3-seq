@@ -41,7 +41,8 @@ function openDevice(saved) {
   // значение из объекта интерфейса идёт по проводу в prepend и дальше в v8
   function output(name) {
     const box = controls.find((b) => b.varname === name);
-    for (const { box: prepend } of targets(box.id)) {
+    // у списка Input есть и второй приёмник (затвор входа): он не в скрипт
+    for (const { box: prepend } of targets(box.id).filter((x) => x.box.text.startsWith('prepend ui '))) {
       const [, selector, arg] = prepend.text.split(' ');
       max[selector](arg, values.get(name));
     }
@@ -55,6 +56,7 @@ function openDevice(saved) {
   // кнопки маски: не параметры, при открытии всегда выключены
   const keys = new Map(Array.from({ length: 12 }, (_, i) => [`key_${i}`, 0]));
   const help = { on: 0 }; // состояние кнопки "?"
+  const learn = { on: 0 }; // состояние кнопки LEARN
   context.patcher = {
     getnamed: (name) => (name === 'pitch' ? {
       message: (selector, ...args) => view.send(selector, ...args),
@@ -65,6 +67,8 @@ function openDevice(saved) {
       },
     } : name === 'scale_help' ? {
       message: (selector, value) => { help.on = value; },
+    } : name === 'kick_learn' ? {
+      message: (selector, value) => { assert.strictEqual(selector, 'set'); learn.on = value; },
     } : lanes[name] ? {
       message: (selector, ...args) => {
         if (selector === 'extra1') lanes[name].splice(args[0] - 1, args.length - 1, ...args.slice(1));
@@ -105,6 +109,16 @@ function openDevice(saved) {
     },
     helpText: () => view.text().map((t) => t.text).join(' '),
     help,
+    learn,
+    // щелчок по LEARN
+    pressLearn() {
+      learn.on = 1 - learn.on;
+      const box = [...boxes.values()].find((b) => b.varname === 'kick_learn');
+      for (const { box: prepend } of targets(box.id)) {
+        const [, selector, arg] = prepend.text.split(' ');
+        max[selector](arg, learn.on);
+      }
+    },
     get bars() { return view.notes().map((n) => n + 1); },
     // правка мышью по столбику: значение = нота + 1
     drag(step, value) {
@@ -142,11 +156,11 @@ test('every patch cord joins existing inlets and outlets', () => {
   }
 });
 
-test('names are unique, 97 stored controls, UI fits the device view', () => {
+test('names are unique, 98 stored controls, UI fits the device view', () => {
   const names = controls.map((b) => b.varname);
   assert.strictEqual(new Set(names).size, names.length);
-  assert.strictEqual(stored.length, 16 * 6 + 1 + 12);
-  assert.strictEqual(generatorControls.length, 9);
+  assert.strictEqual(stored.length, 16 * 6 + 1 + 12 + 1);
+  assert.strictEqual(generatorControls.length, 11);
   assert.strictEqual(Object.keys(patcher.parameters).length, controls.length);
   for (const box of boxes.values()) {
     if (!box.presentation) continue;
@@ -234,7 +248,7 @@ test('unknown control or bad value is reported', () => {
 test('the message boxes in the patch are accepted by the script', () => {
   const d = openDevice();
   for (const box of boxes.values()) {
-    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset', 'cursor 0', 'set -1'].includes(box.text)) continue;
+    if (box.maxclass !== 'message' || ['stop', 'getextra1', 'reset', 'cursor 0', 'set -1', '176, 123, 0'].includes(box.text)) continue;
     const [selector, ...args] = box.text.split(' ');
     d.max[selector](...args.map((a) => (Number.isNaN(Number(a)) ? a : Number(a))));
   }
@@ -805,4 +819,262 @@ test('an unknown rhythm index is reported, the rhythm weights can be set by conf
   const hits = Array.from({ length: 16 }, (_, i) => i + 1).filter((i) => d.values.get(`rest_${i}`) === 0);
   assert.deepStrictEqual(hits, [2, 6, 10, 14]);
   assert.deepStrictEqual(d.errors, []);
+});
+
+// ----- вход с кика -----
+const KICK_MASK_VALUE = 1 + 16 + 256 + 4096; // шаги 1, 5, 9, 13
+const learnKicks = (d, bar = 10) => {
+  d.pressLearn();
+  for (const [step, offset] of [[0, 0], [4, 0], [8, 0], [12, 0], [4, 1]]) {
+    d.max.kick(36, 100, step, bar + offset);
+  }
+};
+const restSteps = (d) => Array.from({ length: 16 }, (_, i) => i + 1)
+  .filter((i) => d.values.get(`rest_${i}`) === 0);
+const kickMarks = (d) => d.view.paint()
+  .filter((r) => r.y === 0 && r.h === 4 && Math.abs(r.color[1] - 0.3) < 1e-9)
+  .map((r) => Math.round((r.x - 2) / (544 / 16)) + 1);
+const connectedTo = (from, to, fromOutlet = 0, toInlet) => lines.some((l) =>
+  l.source[0] === from.id && l.source[1] === fromOutlet && l.destination[0] === to.id
+  && (toInlet === undefined || l.destination[1] === toInlet));
+const byText = (text) => [...boxes.values()].find((b) => b.text === text);
+
+test('the input never reaches the TD-3 while Input is not Off; kicks go through the transport', () => {
+  const midiin = byText('midiin');
+  const midiout = byText('midiout');
+  const gate = byText('gate 1 1');
+  assert.ok(!connectedTo(midiin, midiout), 'no direct way from midiin to midiout');
+  assert.ok(connectedTo(midiin, gate, 0, 1));
+  assert.ok(connectedTo(gate, midiout));
+  const menu = controls.find((b) => b.varname === 'gen_input');
+  const open = byText('expr $i1 == 0');
+  assert.ok(connectedTo(menu, open));
+  assert.ok(connectedTo(open, gate, 0, 0));
+  // нота, velocity, шаг и такт собираются в одно сообщение "kick"
+  const parse = byText('midiparse');
+  const hit = byText('t l b');
+  const position = boxes.get(lines.find((l) => l.source[0] === hit.id && l.source[1] === 1).destination[0]);
+  assert.strictEqual(position.text, 'transport');
+  assert.ok(connectedTo(midiin, parse));
+  assert.ok(connectedTo(parse, hit));
+  const pack = byText('pack 0 0 0 0');
+  assert.ok(connectedTo(byText('expr int($f1 / 120. + 0.5) % 16'), pack, 0, 2));
+  assert.ok(connectedTo(byText('expr int(($f1 + 60.) / 1920.)'), pack, 0, 3));
+  assert.ok(connectedTo(pack, byText('prepend kick')));
+  const v8 = [...boxes.values()].find((b) => (b.text || '').startsWith('v8 '));
+  assert.ok(connectedTo(byText('prepend kick'), v8));
+  // правый выход trigger (позиция) раньше левого (нота): выходы идут справа налево
+  assert.strictEqual(hit.numoutlets, 2);
+});
+
+test('Input menu: Off and Lock; LEARN is a lit button that is not stored; kick_mask is stored', () => {
+  const items = controls.find((b) => b.varname === 'gen_input').saved_attribute_attributes.valueof.parameter_enum;
+  assert.deepStrictEqual(items, ['Off', 'Lock']);
+  const learn = controls.find((b) => b.varname === 'kick_learn');
+  assert.strictEqual(learn.saved_attribute_attributes.valueof.parameter_invisible, 2);
+  assert.strictEqual(learn.mode, 1);
+  const kick = controls.find((b) => b.varname === 'kick_mask');
+  assert.strictEqual(kick.saved_attribute_attributes.valueof.parameter_invisible, 1);
+  assert.strictEqual(kick.saved_attribute_attributes.valueof.parameter_mmax, 65535);
+  const rect = (name) => controls.find((b) => b.varname === name).presentation_rect;
+  assert.ok(rect('gen_input')[1] >= rect('gen_rhythm')[1] + rect('gen_rhythm')[3]);
+  assert.ok(rect('random')[1] >= rect('gen_input')[1] + rect('gen_input')[3]);
+  assert.ok(rect('kick_learn')[0] >= rect('gen_input')[0] + rect('gen_input')[2]);
+});
+
+test('LEARN records the kick of two bars, then lights off and stores the mask', () => {
+  const d = openDevice();
+  d.max.sync();
+  assert.deepStrictEqual(kickMarks(d), []);
+  learnKicks(d);
+  assert.strictEqual(d.learn.on, 1, 'still learning inside the window');
+  assert.deepStrictEqual(kickMarks(d), [1, 5, 9, 13], 'caught hits are shown at once');
+  assert.strictEqual(d.values.get('kick_mask'), 0, 'nothing stored before it ends');
+  d.max.kick(36, 100, 2, 12); // третий такт: окно закончилось
+  assert.strictEqual(d.learn.on, 0);
+  assert.strictEqual(d.values.get('kick_mask'), KICK_MASK_VALUE);
+  assert.deepStrictEqual(kickMarks(d), [1, 5, 9, 13]);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('only the kick note, only note-on and only while learning count', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.max.kick(36, 100, 0, 1); // LEARN не нажат
+  d.pressLearn();
+  d.max.kick(38, 100, 1, 1); // снейр
+  d.max.kick(36, 0, 2, 1);   // note-off
+  d.pressLearn();            // повторный щелчок завершает обучение
+  assert.strictEqual(d.values.get('kick_mask'), 0);
+  assert.deepStrictEqual(kickMarks(d), []);
+  d.pressLearn();
+  d.max.kick(36, 90, 3, 1);
+  d.pressLearn();
+  assert.strictEqual(d.values.get('kick_mask'), 8, 'a second click ends and keeps what was caught');
+  assert.strictEqual(d.learn.on, 0);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('an empty LEARN keeps the old kick; a new one replaces it', () => {
+  const d = openDevice();
+  d.max.sync();
+  learnKicks(d);
+  d.max.kick(36, 100, 2, 12);
+  d.pressLearn();
+  d.pressLearn(); // ничего не поймано
+  assert.strictEqual(d.values.get('kick_mask'), KICK_MASK_VALUE);
+  assert.deepStrictEqual(kickMarks(d), [1, 5, 9, 13]);
+  d.pressLearn();
+  d.max.kick(36, 100, 6, 20);
+  d.pressLearn();
+  assert.strictEqual(d.values.get('kick_mask'), 64);
+  assert.deepStrictEqual(kickMarks(d), [7]);
+});
+
+test('Kick Note: Any takes any note, learnBars sets the window, bad values are refused', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_kicknote', 0); // Any
+  d.max.config('learnBars', 1);
+  d.pressLearn();
+  d.max.kick(40, 100, 5, 7);
+  d.max.kick(41, 100, 6, 8); // следующий такт: окно в один такт закончилось
+  assert.strictEqual(d.values.get('kick_mask'), 32);
+  assert.deepStrictEqual(d.errors, []);
+  for (const [key, value] of [['kickNote', 36], ['learnBars', 0], ['learnBars', 17], ['learnBars', 1.5]]) {
+    d.max.config(key, value);
+  }
+  assert.strictEqual(d.errors.length, 4, 'kickNote is set by the list only');
+});
+
+test('a bad kick message is reported and changes nothing', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.pressLearn();
+  d.max.kick(36, 100, 16, 1);
+  d.max.kick(36, 100, 1.5, 1);
+  d.max.kick(36, 100, 1, 'x');
+  assert.strictEqual(d.errors.length, 3);
+  d.pressLearn();
+  assert.strictEqual(d.values.get('kick_mask'), 0);
+});
+
+test('Lock plays the learned kick; Off ignores it', () => {
+  const d = openDevice();
+  d.max.sync();
+  learnKicks(d);
+  d.max.kick(36, 100, 2, 12);
+  d.click('gen_density', 40);
+  d.click('gen_input', 1); // Lock
+  for (let run = 0; run < 20; run++) {
+    d.max.randomize();
+    for (const i of [1, 5, 9, 13]) assert.ok(restSteps(d).includes(i), `run ${run} step ${i}`);
+  }
+  d.click('gen_input', 0); // Off
+  let missed = 0;
+  for (let run = 0; run < 40; run++) {
+    d.max.randomize();
+    if ([1, 5, 9, 13].some((i) => !restSteps(d).includes(i))) missed++;
+  }
+  assert.ok(missed > 0, 'without Lock the kick steps are not guaranteed');
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('the kick and the Input choice survive a reload of the set', () => {
+  const first = openDevice();
+  first.max.sync();
+  learnKicks(first);
+  first.max.kick(36, 100, 2, 12);
+  first.click('gen_input', 1);
+  const second = openDevice(new Map(first.values));
+  second.restore('gen_input');
+  second.restore('kick_mask');
+  second.max.sync();
+  assert.deepStrictEqual(kickMarks(second), [1, 5, 9, 13]);
+  assert.strictEqual(second.learn.on, 0);
+  second.click('gen_density', 40);
+  second.max.randomize();
+  for (const i of [1, 5, 9, 13]) assert.ok(restSteps(second).includes(i), `step ${i}`);
+  assert.deepStrictEqual([first.errors, second.errors], [[], []]);
+});
+
+test('a bad stored kick value is reported', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('kick_mask', 70000);
+  d.click('kick_mask', 1.5);
+  assert.strictEqual(d.errors.length, 2);
+});
+
+test('a LEARN click while the set loads does nothing', () => {
+  const d = openDevice();
+  d.max.ui('kick_learn', 1); // до sync
+  d.max.sync();
+  d.max.kick(36, 100, 0, 1);
+  assert.deepStrictEqual(kickMarks(d), []);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('the learning window counts bars, so it also ends inside a looping clip', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.pressLearn();
+  for (const bar of [1, 1, 2, 2, 1]) d.max.kick(36, 100, 4, bar); // петля из двух тактов
+  assert.strictEqual(d.learn.on, 0, 'the third bar (after the wrap) closes the window');
+  assert.strictEqual(d.values.get('kick_mask'), 16);
+  d.pressLearn();
+  for (const bar of [5, 4, 3]) d.max.kick(36, 100, 2, bar); // перемотка назад
+  assert.strictEqual(d.learn.on, 0);
+  assert.deepStrictEqual(d.errors, []);
+});
+
+test('a LEARN lamp left on in the set is switched off when the device loads', () => {
+  const d = openDevice();
+  d.learn.on = 1; // Live восстановил горящую кнопку
+  d.max.sync();
+  assert.strictEqual(d.learn.on, 0);
+  d.max.kick(36, 100, 0, 1);
+  assert.deepStrictEqual(kickMarks(d), []);
+});
+
+test('closing the input gate releases the notes that already passed', () => {
+  const open = byText('expr $i1 == 0');
+  const closed = byText('select 0');
+  const allOff = byText('176, 123, 0');
+  assert.ok(connectedTo(open, closed));
+  assert.ok(connectedTo(closed, allOff, 0));
+  assert.ok(connectedTo(allOff, byText('midiout')));
+});
+
+test('Kick Note list: Any, then C0..B2 named as in Live, C1 by default', () => {
+  const menu = controls.find((b) => b.varname === 'gen_kicknote').saved_attribute_attributes.valueof;
+  assert.strictEqual(menu.parameter_enum[0], 'Any');
+  assert.strictEqual(menu.parameter_enum[1], 'C0');
+  assert.strictEqual(menu.parameter_enum[menu.parameter_initial[0]], 'C1');
+  assert.strictEqual(menu.parameter_enum[menu.parameter_enum.length - 1], 'B2');
+  assert.strictEqual(menu.parameter_enum.length, 37);
+  const rect = (name) => controls.find((b) => b.varname === name).presentation_rect;
+  assert.ok(rect('gen_kicknote')[1] >= rect('gen_input')[1] + rect('gen_input')[3]);
+  assert.ok(rect('random')[1] >= rect('gen_kicknote')[1] + rect('gen_kicknote')[3]);
+});
+
+test('only the chosen kick note is learned; the choice is saved with the set', () => {
+  const d = openDevice();
+  d.max.sync();
+  d.click('gen_kicknote', 1 + (38 - 24)); // D1: снейр как "кик"
+  d.pressLearn();
+  d.max.kick(36, 100, 0, 1); // C1 уже не кик
+  d.max.kick(38, 100, 4, 1);
+  d.pressLearn();
+  assert.strictEqual(d.values.get('kick_mask'), 16);
+  const second = openDevice(new Map(d.values));
+  second.restore('gen_kicknote');
+  second.max.sync();
+  second.pressLearn();
+  second.max.kick(36, 100, 2, 1);
+  second.max.kick(38, 100, 6, 1);
+  second.pressLearn();
+  assert.strictEqual(second.values.get('kick_mask'), 64);
+  d.click('gen_kicknote', 99);
+  assert.strictEqual(d.errors.length, 1);
 });

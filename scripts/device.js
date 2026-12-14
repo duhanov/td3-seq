@@ -16,6 +16,8 @@ const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 
 const OCTAVES = ['DN', '-', 'UP'];
 const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const RHYTHMS = Rhythms.LIST.map((r) => r.name); // порядок = Pattern.RHYTHM_NAMES
+const KICK_NOTES = Rhythms.KICK_NOTES.map((n) => Rhythms.noteName(n)); // порядок = Rhythms.KICK_NOTES
+const INPUTS = ['Off', 'Lock']; // порядок = Pattern.KICK_MODES
 const SCALES = [...Scales.LIST.map((s) => s.name), 'Custom']; // порядок = Pattern.SCALE_NAMES
 // ступени от тоники для кнопок маски
 const DEGREES = ['1', 'b2', '2', 'b3', '3', '4', 'b5', '5', 'b6', '6', 'b7', '7'];
@@ -224,7 +226,42 @@ function buildPatcher() {
   connect(makenote, 1, pack, 1);
   connect(pack, 0, midiformat, 0);
   connect(midiformat, 0, midiout, 0);
-  connect(midiin, 0, midiout, 0);
+  // Ноты с входа не должны уйти на TD-3, когда вход нужен для кика (Input не Off).
+  const inputOpen = object('expr $i1 == 0', 200, 560, 1, ['int']);
+  const passGate = object('gate 1 1', 200, 640, 2, ['']);
+  connect(midiin, 0, passGate, 1);
+  connect(passGate, 0, midiout, 0);
+  connect(inputOpen, 0, passGate, 0);
+  // Затвор закрылся: отпустить ноты, которые успели пройти (note-off уже не пройдёт).
+  const closed = object('select 0', 280, 560, 2, ['bang', '']);
+  const allOff = message('176, 123, 0', 280, 600);
+  connect(inputOpen, 0, closed, 0);
+  connect(closed, 0, allOff, 0);
+  connect(allOff, 0, midiout, 0);
+
+  // Удар кика: нота и velocity с входа + шаг такта и номер такта по транспорту
+  // в момент удара. Шаг округляется к ближайшей шестнадцатой.
+  const parse = object('midiparse', 200, 680, 1, ['', '', '', '', '', '', '']);
+  const hit = object('t l b', 200, 710, 1, ['', 'bang']);
+  const kickTransport = object('transport', 260, 740, 2,
+    ['int', 'int', 'float', 'float', 'float', '', 'int', 'float', '']);
+  const kickStep = object('expr int($f1 / 120. + 0.5) % 16', 260, 770, 1, ['int']);
+  const kickBar = object('expr int(($f1 + 60.) / 1920.)', 360, 770, 1, ['int']);
+  const hitSplit = object('unpack 0 0', 200, 740, 1, ['int', 'int']);
+  const kickPack = object('pack 0 0 0 0', 200, 800, 4, ['']);
+  const kickMessage = object('prepend kick', 200, 830, 1, ['']);
+  connect(midiin, 0, parse, 0);
+  connect(parse, 0, hit, 0);
+  connect(hit, 1, kickTransport, 0); // сначала позиция (правый выход первым)
+  connect(kickTransport, 7, kickStep, 0);
+  connect(kickTransport, 7, kickBar, 0);
+  connect(kickStep, 0, kickPack, 2);
+  connect(kickBar, 0, kickPack, 3);
+  connect(hit, 0, hitSplit, 0);
+  connect(hitSplit, 0, kickPack, 0);
+  connect(hitSplit, 1, kickPack, 1);
+  connect(kickPack, 0, kickMessage, 0);
+  connect(kickMessage, 0, v8, 0);
 
   // ----- пуск и остановка часов -----
   const plugsync = object('plugsync~', 20, 420, 1,
@@ -249,7 +286,7 @@ function buildPatcher() {
   }
 
   // CLR в нижней строке, подальше от RND: он стирает всё.
-  const random = button('random', [PANEL_X, 90, 69, 18], 'RND');
+  const random = button('random', [PANEL_X, 124, 69, 18], 'RND');
   const clear = button('clear', [PANEL_X + 94, 150, 48, 16], 'CLR');
   const randomize = message('randomize', 400, 220);
   const clearMessage = message('clear', 480, 220);
@@ -377,6 +414,18 @@ function buildPatcher() {
     'gen_scale', 2024);
   comment('RHYTHM', [PANEL_X, 67, 48, 18]);
   toScript(choice('gen_rhythm', [PANEL_X + 48, 68, 94, 15], 'Rhythm', RHYTHMS, 0), 'gen_rhythm', 2030);
+  // Input: откуда генератор берёт кик, LEARN запоминает его с входа дорожки
+  comment('INPUT', [PANEL_X, 85, 40, 18]);
+  const input = choice('gen_input', [PANEL_X + 42, 86, 62, 15], 'Input', INPUTS, 0);
+  toScript(input, 'gen_input', 2036);
+  comment('KICK', [PANEL_X, 103, 40, 18]);
+  toScript(choice('gen_kicknote', [PANEL_X + 42, 104, 100, 15], 'Kick Note', KICK_NOTES,
+    Rhythms.KICK_NOTES.indexOf(36)), 'gen_kicknote', 2040);
+  connect(input, 0, inputOpen, 0);
+  toScript(lamp('kick_learn', [PANEL_X + 106, 86, 36, 15], 'LEARN'), 'kick_learn', 2042);
+  toScript(control('live.numbox', 'kick_mask', null, ['', 'float'],
+    stored(0, { parameter_type: 1, parameter_mmin: 0, parameter_mmax: 65535, parameter_unitstyle: 0 })),
+  'kick_mask', 2048 + 6 * 24);
   [
     ['gen_density', 'Density', 'DENS', 70], ['gen_accent', 'Accent', 'ACCENT', 25],
     ['gen_slide', 'Slide', 'SLIDE', 20], ['gen_octave', 'Octave', 'OCTAVE', 20],
@@ -388,7 +437,7 @@ function buildPatcher() {
   // "?" - подсказка по ладу, после загрузки всегда закрыта
   const help = lamp('scale_help', [PANEL_X + 125, 14, 17, 15], '?');
   toScript(help, 'scale_help', 2800);
-  const mutate = button('mutate', [PANEL_X + 73, 90, 69, 18], 'MUTATE');
+  const mutate = button('mutate', [PANEL_X + 73, 124, 69, 18], 'MUTATE');
   const mutateMessage = message('mutate', 560, 220);
   // Маска лада в два ряда. Видимые кнопки показывают и принимают щелчки, сама
   // маска хранится в скрытых mask_*.

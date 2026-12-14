@@ -6,6 +6,7 @@
 // Вход:  "steps <длина>" и по 4 числа на шаг: своя нота, нота на экране, флаги,
 //        номер шага, чья нота сейчас звучит (с нуля, -1 - тишина).
 //        "cursor <шаг 1..16>" - позиция секвенсора, "cursor 0" - убрать.
+//        "kick <16 значений 0/1>" - на каких шагах такта бьёт кик (отметки сверху).
 //        "scaleinfo <заголовок> <описание> <ноты>" - подсказка по ладу вместо
 //        столбиков, "scaleinfo" без аргументов - убрать.
 // Выход: после правки мышью 16 чисел "своя нота + 1";
@@ -34,6 +35,7 @@ var PitchView = (function () {
     slide: [0.3, 0.9, 0.4, 1],
     held: [0.66, 0.5, 1, 1],
     silent: [1, 1, 1, 0.16],
+    kick: [1, 0.3, 0.35, 1],     // отметка кика
     outside: 0.3                 // прозрачность шагов за длиной паттерна
   };
 
@@ -43,6 +45,8 @@ var PitchView = (function () {
   for (var i = 0; i < STEPS; i++) {
     steps.push({ own: 0, shown: 0, flags: FLAG.silent, owner: -1 });
   }
+  var kicks = [];  // на каких шагах бьёт кик
+  for (var k = 0; k < STEPS; k++) kicks.push(false);
   var last = null; // предыдущая точка перетаскивания
   var ready = false; // пока не пришли данные, мышь ничего не отправляет
   var help = null;   // строки подсказки или null
@@ -122,6 +126,7 @@ var PitchView = (function () {
           column - 4, barHeight / colors.length, alpha);
       });
       // поверх столбика, иначе на высокой ноте курсора не видно
+      if (kicks[i]) rect(COLORS.kick, x + 2, 0, column - 4, 4);
       if (i === cursor) rect(COLORS.cursor, x, 0, column, height);
       if (inside && sounding >= 0 && step.owner === sounding) {
         var h = Math.max(barHeight, 3);
@@ -146,6 +151,11 @@ var PitchView = (function () {
         owner: values[4 + i * 4]
       };
     }
+    mgraphics.redraw();
+  }
+
+  function setKicks(values) {
+    for (var i = 0; i < STEPS; i++) kicks[i] = values[i] > 0;
     mgraphics.redraw();
   }
 
@@ -193,6 +203,7 @@ var PitchView = (function () {
     paint: paint,
     setData: setData,
     setCursor: setCursor,
+    setKicks: setKicks,
     setHelp: function (lines) {
       help = lines.length ? lines : null;
       mgraphics.redraw();
@@ -229,6 +240,10 @@ function steps() {
 
 function scaleinfo() {
   PitchView.setHelp(Array.prototype.slice.call(arguments));
+}
+
+function kick() {
+  PitchView.setKicks(Array.prototype.slice.call(arguments));
 }
 
 function cursor(step) {

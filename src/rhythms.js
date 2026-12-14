@@ -88,5 +88,15 @@ var Rhythms = (function () {
     return w.map(function (x) { return Math.min(1, hi * x); });
   }
 
-  return { LIST: LIST, IDS: IDS, byId: byId, weights: weights, probabilities: probabilities };
+  // Ноты, которые можно назначить киком (список Kick Note): -1 - любая, потом
+  // MIDI 24..59. Имена как в Live: 60 = C3, значит 36 = C1.
+  var KICK_NOTES = [-1];
+  for (var n = 24; n <= 59; n++) KICK_NOTES.push(n);
+  var NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+  function noteName(note) {
+    return note < 0 ? 'Any' : NAMES[note % 12] + (Math.floor(note / 12) - 2);
+  }
+
+  return { KICK_NOTES: KICK_NOTES, noteName: noteName, LIST: LIST, IDS: IDS, byId: byId, weights: weights, probabilities: probabilities };
 })();

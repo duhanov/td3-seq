@@ -36,8 +36,11 @@ var Pattern = (function () {
     rhythmRotation: 0,    // сдвиг рисунка euclid, 0..length-1
     rhythmSupport: 0.35,  // вес второстепенных шагов шаблона
     rhythmGhost: 0.1,     // вес остальных шагов шаблона
-    offbeatAccentBoost: 1.5 // во сколько раз чаще акцент на "и" (только при rhythm не random)
+    offbeatAccentBoost: 1.5, // во сколько раз чаще акцент на "и" (только при rhythm не random)
+    kickMode: 'off',      // off - кик не учитывается, lock - ноты на шагах кика
+    kickOffWeight: 0.15   // вес шага без кика в режиме lock (шаги кика имеют вес 1)
   };
+  var KICK_MODES = ['off', 'lock']; // порядок = пунктам списка Input, менять нельзя
   var MUTATE_AMOUNT = 0.2; // какую долю шагов меняет mutate
 
   function isInteger(v) {
@@ -284,7 +287,7 @@ var Pattern = (function () {
 
   function generatorSettings(options, extra) {
     checkKeys('randomize', options,
-      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', 'mask', extra || []));
+      Object.keys(RANDOM_DEFAULTS).concat('seed', 'random', 'mask', 'kickMask', extra || []));
     var s = {};
     Object.keys(RANDOM_DEFAULTS).forEach(function (key) {
       s[key] = options[key] !== undefined ? options[key] : RANDOM_DEFAULTS[key];
@@ -318,6 +321,22 @@ var Pattern = (function () {
       || !isFinite(s.offbeatAccentBoost)) {
       throw new Error('offbeatAccentBoost must be a number from 0, got ' + s.offbeatAccentBoost);
     }
+    if (KICK_MODES.indexOf(s.kickMode) === -1) {
+      throw new Error('kickMode must be one of ' + KICK_MODES.join(', ') + ', got ' + s.kickMode);
+    }
+    if (typeof s.kickOffWeight !== 'number' || !(s.kickOffWeight >= 0 && s.kickOffWeight <= 1)) {
+      throw new Error('kickOffWeight must be 0..1, got ' + s.kickOffWeight);
+    }
+    s.kickMask = null;
+    if (options.kickMask !== undefined) {
+      if (!options.kickMask || options.kickMask.length !== MAX_STEPS) {
+        throw new Error('kickMask must have ' + MAX_STEPS + ' values, got ' + options.kickMask);
+      }
+      s.kickMask = [];
+      for (var k = 0; k < MAX_STEPS; k++) s.kickMask.push(toFlag('kickMask', options.kickMask[k]));
+    } else if (s.kickMode !== 'off') {
+      throw new Error('kickMode ' + s.kickMode + ' needs kickMask');
+    }
     if (options.seed !== undefined) checkAnyInteger('seed', options.seed);
     s.random = options.seed !== undefined ? seededRandom(options.seed)
       : (options.random || Math.random);
@@ -350,10 +369,38 @@ var Pattern = (function () {
   // Вероятность звучания каждого шага для паттерна длиной length: null, если
   // шаблон random (тогда везде просто density).
   function soundingChances(s, length) {
-    var w = Rhythms.weights(s.rhythm, length, {
+    var options = {
       support: s.rhythmSupport, ghost: s.rhythmGhost,
       rotation: s.rhythmRotation, hits: Math.round(s.density * length)
-    });
+    };
+    // lock: шаги, где бьёт кик (маска по 16 шагам такта), важнее остальных;
+    // пока в пределах длины паттерна кика нет, режим ничего не меняет
+    var locked = false;
+    var j;
+    for (j = 0; j < length && s.kickMode === 'lock'; j++) {
+      if (s.kickMask[j % MAX_STEPS]) locked = true;
+    }
+    // у euclid удары заданы рисунком, поэтому lock подбирает его сдвиг так, чтобы
+    // как можно больше ударов пришлось на кик (при равенстве - ближе к rhythmRotation)
+    var euclidLock = locked && s.rhythm === 'euclid';
+    if (euclidLock) {
+      var best = -1;
+      for (var r = 0; r < length; r++) {
+        var shifted = Rhythms.weights('euclid', length,
+          { support: 0, ghost: 0, rotation: r, hits: options.hits });
+        var score = 0;
+        for (j = 0; j < length; j++) if (shifted[j] && s.kickMask[j % MAX_STEPS]) score++;
+        if (score > best) { best = score; options.rotation = r; }
+      }
+    }
+    var w = Rhythms.weights(s.rhythm, length, options);
+    if (locked && !euclidLock) {
+      var base = w;
+      w = [];
+      for (j = 0; j < length; j++) {
+        w.push((base ? base[j] : 1) * (s.kickMask[j % MAX_STEPS] ? 1 : s.kickOffWeight));
+      }
+    }
     if (!w) return null;
     // euclid задаёт число ударов сам, поэтому цель - ровно столько шагов
     return Rhythms.probabilities(w, s.rhythm === 'euclid'
@@ -369,7 +416,7 @@ var Pattern = (function () {
     step.octUp = octave < s.octaveProb / 2;
     step.octDown = !step.octUp && octave < s.octaveProb;
     var accentProb = s.accentProb;
-    if (chances && index % 4 === 2) accentProb = Math.min(1, accentProb * s.offbeatAccentBoost);
+    if (chances && s.rhythm !== 'random' && index % 4 === 2) accentProb = Math.min(1, accentProb * s.offbeatAccentBoost);
     step.accent = s.random() < accentProb;
     step.rest = !(s.random() < (chances ? chances[index] : s.density));
     var tie = s.random() < s.tieProb;
@@ -507,6 +554,7 @@ var Pattern = (function () {
     SCALE_NAMES: SCALE_NAMES,
     scaleMask: scaleMask,
     RHYTHM_NAMES: Rhythms.IDS,
+    KICK_MODES: KICK_MODES,
     RANDOM_DEFAULTS: RANDOM_DEFAULTS
   };
 })();

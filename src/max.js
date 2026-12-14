@@ -31,8 +31,17 @@ var Device = (function () {
   // настройки генератора: значения ручек и списков; веса - через config
   var generator = {
     root: 0, scale: 'minorPentatonic', density: 0.7, accentProb: 0.25,
-    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1, rhythm: 'random'
+    slideProb: 0.2, octaveProb: 0.2, tieProb: 0.1, rhythm: 'random',
+    kickMode: 'off'
   };
+  // Кик с входа: 16 шагов такта. Хранится числом в скрытом kick_mask (бит i = шаг i+1).
+  var kickMask = [];
+  var learning = false;  // кнопка LEARN нажата
+  var learned = [];      // удары кика, пойманные за время обучения
+  var learnBarsSeen = 0; // сколько разных тактов уже слышно за обучение
+  var learnLastBar = null;
+  var kickConfig = { kickNote: 36, learnBars: 2 }; // kickNote задаёт список Kick Note, -1: любая
+  for (var b = 0; b < Pattern.MAX_STEPS; b++) { kickMask.push(false); learned.push(false); }
   var mutateAmount = 0.2;
   // Своя маска лада. Хранится в скрытых mask_0..11, а редактируется кнопками
   // key_0..11, которые не являются параметрами и выводят только по щелчку.
@@ -42,8 +51,9 @@ var Device = (function () {
     gen_octave: 'octaveProb', gen_tie: 'tieProb'
   };
   var WEIGHTS = ['rootWeight', 'fifthWeight', 'minorThirdWeight', 'otherWeight',
-    'rhythmRotation', 'rhythmSupport', 'rhythmGhost', 'offbeatAccentBoost'];
-  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'gen_rhythm', 'mut_amount'].concat(Object.keys(DIALS));
+    'rhythmRotation', 'rhythmSupport', 'rhythmGhost', 'offbeatAccentBoost',
+    'kickOffWeight'];
+  var GENERATOR_CONTROLS = ['gen_root', 'gen_scale', 'gen_rhythm', 'gen_input', 'gen_kicknote', 'mut_amount'].concat(Object.keys(DIALS));
   var helpOpen = false; // открыта ли подсказка по ладу
   var loaded = false;   // был ли sync: до него щелчков пользователя быть не может
   var quiet = false; // во время sync таблица выдаётся один раз в конце
@@ -160,6 +170,16 @@ var Device = (function () {
       if (!quiet && helpOpen) showHelp();
       return;
     }
+    if (name === 'gen_kicknote') {
+      if (Rhythms.KICK_NOTES[value] === undefined) throw new Error('unknown kick note index: ' + value);
+      kickConfig.kickNote = Rhythms.KICK_NOTES[value];
+      return;
+    }
+    if (name === 'gen_input') {
+      if (!Pattern.KICK_MODES[value]) throw new Error('unknown input index: ' + value);
+      generator.kickMode = Pattern.KICK_MODES[value];
+      return;
+    }
     if (name === 'gen_rhythm') {
       if (!Pattern.RHYTHM_NAMES[value]) throw new Error('unknown rhythm index: ' + value);
       generator.rhythm = Pattern.RHYTHM_NAMES[value];
@@ -184,6 +204,79 @@ var Device = (function () {
     }
     if (name === 'mut_amount') mutateAmount = value / 100;
     else generator[DIALS[name]] = value / 100;
+  }
+
+  // Кик на дорожке PITCH: отметки над столбиками. Пока идёт обучение, видны
+  // пойманные удары, а не сохранённые.
+  function showKick() {
+    var view = control('pitch');
+    if (!view) return;
+    var shown = learning ? learned : kickMask;
+    var args = ['kick'];
+    shown.forEach(function (on) { args.push(on ? 1 : 0); });
+    view.message.apply(view, args);
+  }
+
+  function kickValue() {
+    var value = 0;
+    kickMask.forEach(function (on, i) { if (on) value += Math.pow(2, i); });
+    return value;
+  }
+
+  function storeKick() {
+    var stored = control('kick_mask');
+    if (stored) stored.message('set', kickValue());
+  }
+
+  // "kick_mask" - восстановление сохранённого числа
+  function applyKickMask(value) {
+    if (!(value >= 0 && value <= 65535 && Math.floor(value) === value)) {
+      throw new Error('kick_mask must be an integer 0..65535, got ' + value);
+    }
+    kickMask = kickMask.map(function (_, i) { return Math.floor(value / Math.pow(2, i)) % 2 === 1; });
+    if (!quiet) showKick();
+  }
+
+  // Конец обучения: записанное заменяет прежний кик, а пустой результат
+  // (ни одного удара) оставляет его как был.
+  function finishLearn() {
+    learning = false;
+    var button = control('kick_learn');
+    if (button) button.message('set', 0);
+    if (learned.indexOf(true) !== -1) {
+      kickMask = learned.slice();
+      storeKick();
+    }
+    showKick();
+  }
+
+  function startLearn() {
+    learning = true;
+    learned = learned.map(function () { return false; });
+    learnBarsSeen = 0;
+    learnLastBar = null;
+    showKick();
+  }
+
+  // Удар с входа: нота, velocity, шаг такта 0..15 и номер такта.
+  function learnHit(pitch, velocity, step, bar) {
+    if (!learning || !(velocity > 0)) return;
+    if (kickConfig.kickNote >= 0 && pitch !== kickConfig.kickNote) return;
+    if (!(step >= 0 && step < Pattern.MAX_STEPS && Math.floor(step) === step)) {
+      throw new Error('kick step must be 0..15, got ' + step);
+    }
+    if (typeof bar !== 'number' || !isFinite(bar)) throw new Error('bad kick bar: ' + bar);
+    // считаем смены такта, а не разность номеров: так окно работает и в петле Live
+    if (bar !== learnLastBar) {
+      learnLastBar = bar;
+      learnBarsSeen++;
+    }
+    if (learnBarsSeen > kickConfig.learnBars) {
+      finishLearn();
+      return;
+    }
+    learned[step] = true;
+    showKick();
   }
 
   // Маска, по которой играет генератор: у готового лада своя, у custom - наша.
@@ -260,7 +353,7 @@ var Device = (function () {
     var options = pairs(args);
     if (options.random !== undefined) throw new Error('unknown option: random');
     var out = {};
-    [generator, { mask: customMask.slice() }, extra || {}, options].forEach(function (source) {
+    [generator, { mask: customMask.slice(), kickMask: kickMask.slice() }, extra || {}, options].forEach(function (source) {
       Object.keys(source).forEach(function (key) { out[key] = source[key]; });
     });
     return out;
@@ -282,6 +375,16 @@ var Device = (function () {
     }
     if (name === 'pattern_length') {
       pattern = Pattern.setLength(pattern, value);
+      return;
+    }
+    if (name === 'kick_learn') {
+      if (!loaded) return; // кнопку при загрузке никто не нажимал
+      if (value === 1) startLearn();
+      else finishLearn();
+      return;
+    }
+    if (name === 'kick_mask') {
+      applyKickMask(value);
       return;
     }
     var maskMatch = /^(mask|key)_([0-9]+)$/.exec(name);
@@ -426,6 +529,7 @@ var Device = (function () {
     sync: function () {
       var names = ['pattern_length'].concat(GENERATOR_CONTROLS);
       for (var k = 0; k < 12; k++) names.push('mask_' + k);
+      names.push('kick_mask');
       for (var i = 1; i <= Pattern.MAX_STEPS; i++) {
         FIELDS.forEach(function (field) { names.push(field + '_' + i); });
       }
@@ -439,6 +543,10 @@ var Device = (function () {
       // у готового лада маска всегда его, что бы ни лежало в mask_*
       // (в сете от прежней версии там начальные значения)
       if (generator.scale !== 'custom') customMask = Pattern.scaleMask(generator.scale);
+      // кнопка LEARN в сете могла остаться горящей, а обучения после загрузки нет
+      learning = false;
+      var learnButton = control('kick_learn');
+      if (learnButton) learnButton.message('set', 0);
       run('sync', function () {
         ['octaves', 'gates'].forEach(function (name) {
           var lane = control(name);
@@ -448,8 +556,18 @@ var Device = (function () {
         showGates();
         showAccents();
         showKeys();
+        showKick();
         setHelp(helpOpen); // кнопка "?" соответствует тому, что показано
       });
+    },
+    // Удар кика с входа: сообщение "kick нота velocity шаг такт" от патча.
+    // Таблицу шагов не трогает, поэтому без run.
+    kick: function (args) {
+      try {
+        learnHit(args[0], args[1], args[2], args[3]);
+      } catch (e) {
+        error('td3 kick: ' + e.message + '\n');
+      }
     },
     refresh: function () {
       run('bang', function () {});
@@ -494,14 +612,21 @@ var Device = (function () {
         }
         var next = {};
         var weights = {};
+        var kick = {};
         Object.keys(config).forEach(function (key) { next[key] = config[key]; });
         Object.keys(changes).forEach(function (key) {
-          if (WEIGHTS.indexOf(key) !== -1) weights[key] = changes[key];
+          if (key === 'learnBars') kick[key] = changes[key];
+          else if (WEIGHTS.indexOf(key) !== -1) weights[key] = changes[key];
           else next[key] = changes[key];
         });
         // проверка всего до сохранения
         Midi.toMidiEvents(pattern, next);
         Pattern.randomize(pattern, weights);
+        if (kick.learnBars !== undefined
+          && !(kick.learnBars >= 1 && kick.learnBars <= 16 && Math.floor(kick.learnBars) === kick.learnBars)) {
+          throw new Error('learnBars must be an integer 1..16, got ' + kick.learnBars);
+        }
+        Object.keys(kick).forEach(function (key) { kickConfig[key] = kick[key]; });
         config = next;
         Object.keys(weights).forEach(function (key) { generator[key] = weights[key]; });
       });
@@ -552,6 +677,10 @@ function randomize() {
 
 function mutate() {
   Device.mutate(Array.prototype.slice.call(arguments));
+}
+
+function kick() {
+  Device.kick(Array.prototype.slice.call(arguments));
 }
 
 function config() {
